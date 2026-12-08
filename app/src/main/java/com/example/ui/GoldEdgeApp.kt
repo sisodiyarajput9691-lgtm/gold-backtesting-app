@@ -1,0 +1,583 @@
+package com.example.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddCircle
+import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.ImportExport
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.LocalFireDepartment
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.ShowChart
+import androidx.compose.material.icons.filled.TrendingDown
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationDrawerItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.R
+import com.example.data.GoldEdgeRepository
+import com.example.ui.auth.AuthScreen
+import com.example.ui.auth.performSignOut
+import com.example.ui.screens.AddTradeScreen
+import com.example.ui.screens.AnalyticsScreen
+import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.DayAnalysisScreen
+import com.example.ui.screens.DrawdownAnalysisScreen
+import com.example.ui.screens.EquityCurveScreen
+import com.example.ui.screens.ImportExportScreen
+import com.example.ui.screens.SessionAnalysisScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.StrategyManagementScreen
+import com.example.ui.screens.StreakAnalysisScreen
+import com.example.ui.screens.TimeAnalysisScreen
+import com.example.ui.screens.TradeHistoryScreen
+import com.example.ui.screens.TradingCalendarScreen
+import com.example.ui.theme.GoldEdgeTheme
+import com.example.ui.theme.LocalTradingColors
+import com.example.viewmodel.GoldEdgeDestination
+import com.example.viewmodel.GoldEdgeViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.launch
+
+@Composable
+fun GoldEdgeRoot() {
+    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+
+    DisposableEffect(Unit) {
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            currentUser = auth.currentUser
+        }
+        Firebase.auth.addAuthStateListener(listener)
+        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+    }
+
+    val user = currentUser
+    if (user == null) {
+        GoldEdgeTheme(darkTheme = true) {
+            AuthScreen(
+                onAuthSuccess = { currentUser = Firebase.auth.currentUser },
+            )
+        }
+    } else {
+        key(user.uid) {
+            AuthenticatedGoldEdgeShell(
+                currentUserId = user.uid,
+                userEmail = user.email,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AuthenticatedGoldEdgeShell(
+    currentUserId: String,
+    userEmail: String?,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    // Keyed ViewModel resolved with named Firestore database ID (NEVER parameterless getInstance)
+    val vm: GoldEdgeViewModel = viewModel(
+        key = currentUserId,
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                val databaseId = app.getString(R.string.firestore_database_id)
+                val db = FirebaseFirestore.getInstance(databaseId)
+                GoldEdgeViewModel(GoldEdgeRepository(db), currentUserId)
+            }
+        },
+    )
+
+    val bundle by vm.uiBundle.collectAsStateWithLifecycle()
+    val editingTrade by vm.editingTrade.collectAsStateWithLifecycle()
+    val isSaving by vm.isSaving.collectAsStateWithLifecycle()
+    val snackbarMsg by vm.snackbarMessage.collectAsStateWithLifecycle()
+
+    var currentDest by remember { mutableStateOf(GoldEdgeDestination.DASHBOARD) }
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(snackbarMsg) {
+        snackbarMsg?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            vm.clearSnackbar()
+        }
+    }
+
+    // System Back returns to Dashboard from any secondary screen
+    BackHandler(enabled = currentDest != GoldEdgeDestination.DASHBOARD) {
+        if (currentDest == GoldEdgeDestination.ADD_TRADE) {
+            vm.startEditingTrade(null)
+        }
+        currentDest = GoldEdgeDestination.DASHBOARD
+    }
+
+    fun navigateTo(dest: GoldEdgeDestination) {
+        if (dest != GoldEdgeDestination.ADD_TRADE) {
+            vm.startEditingTrade(null)
+        }
+        currentDest = dest
+        scope.launch { drawerState.close() }
+    }
+
+    GoldEdgeTheme(darkTheme = bundle.settings.darkThemeEnabled) {
+        val tradingColors = LocalTradingColors.current
+
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val isExpanded = maxWidth >= 840.dp
+
+            val contentSlot: @Composable () -> Unit = {
+                when (currentDest) {
+                    GoldEdgeDestination.DASHBOARD -> DashboardScreen(
+                        bundle = bundle,
+                        onNavigate = ::navigateTo,
+                        onDateRangeChange = vm::setDateRange,
+                        onStrategyChange = vm::setStrategyFilter,
+                        onDirectionChange = vm::setDirectionFilter,
+                        onResetFilters = vm::resetFilters,
+                        onToggleDemo = vm::setDemoMode,
+                    )
+
+                    GoldEdgeDestination.ADD_TRADE -> AddTradeScreen(
+                        editingTrade = editingTrade,
+                        nextTradeCode = vm.generateNextTradeCode(),
+                        strategies = bundle.strategies,
+                        settings = bundle.settings,
+                        isSaving = isSaving,
+                        onSaveTrade = { trade, isEdit, addAnother ->
+                            vm.saveTrade(trade, isEdit) {
+                                if (!addAnother) {
+                                    navigateTo(GoldEdgeDestination.DASHBOARD)
+                                }
+                            }
+                        },
+                        onCancel = {
+                            vm.startEditingTrade(null)
+                            navigateTo(GoldEdgeDestination.DASHBOARD)
+                        },
+                    )
+
+                    GoldEdgeDestination.TRADE_HISTORY -> TradeHistoryScreen(
+                        bundle = bundle,
+                        onSearchChange = vm::setSearchQuery,
+                        onDateRangeChange = vm::setDateRange,
+                        onStrategyChange = vm::setStrategyFilter,
+                        onDirectionChange = vm::setDirectionFilter,
+                        onSessionChange = vm::setSessionFilter,
+                        onStatusChange = vm::setStatusFilter,
+                        onResetFilters = vm::resetFilters,
+                        onEditTrade = { trade ->
+                            vm.startEditingTrade(trade)
+                            currentDest = GoldEdgeDestination.ADD_TRADE
+                        },
+                        onDeleteTrade = vm::deleteTrade,
+                        onAddTrade = { navigateTo(GoldEdgeDestination.ADD_TRADE) },
+                    )
+
+                    GoldEdgeDestination.ANALYTICS -> AnalyticsScreen(
+                        bundle = bundle,
+                        onAddTrade = { navigateTo(GoldEdgeDestination.ADD_TRADE) },
+                    )
+
+                    GoldEdgeDestination.TIME_ANALYSIS -> TimeAnalysisScreen(
+                        bundle = bundle,
+                        onSelectBucketMode = vm::setTimeBucketMode,
+                        onAddTrade = { navigateTo(GoldEdgeDestination.ADD_TRADE) },
+                    )
+
+                    GoldEdgeDestination.DAY_ANALYSIS -> DayAnalysisScreen(
+                        bundle = bundle,
+                        onAddTrade = { navigateTo(GoldEdgeDestination.ADD_TRADE) },
+                    )
+
+                    GoldEdgeDestination.SESSION_ANALYSIS -> SessionAnalysisScreen(
+                        bundle = bundle,
+                        onEditSessionBoundaries = { navigateTo(GoldEdgeDestination.SETTINGS) },
+                        onAddTrade = { navigateTo(GoldEdgeDestination.ADD_TRADE) },
+                    )
+
+                    GoldEdgeDestination.STREAK_ANALYSIS -> StreakAnalysisScreen(
+                        bundle = bundle,
+                        onChangeBreakevenMode = { mode ->
+                            vm.saveSettings(bundle.settings.copy(breakevenMode = mode.name), showToast = false)
+                        },
+                        onAddTrade = { navigateTo(GoldEdgeDestination.ADD_TRADE) },
+                    )
+
+                    GoldEdgeDestination.DRAWDOWN_ANALYSIS -> DrawdownAnalysisScreen(
+                        bundle = bundle,
+                        onAddTrade = { navigateTo(GoldEdgeDestination.ADD_TRADE) },
+                    )
+
+                    GoldEdgeDestination.TRADING_CALENDAR -> TradingCalendarScreen(
+                        bundle = bundle,
+                        onEditTrade = { trade ->
+                            vm.startEditingTrade(trade)
+                            currentDest = GoldEdgeDestination.ADD_TRADE
+                        },
+                        onAddTrade = { navigateTo(GoldEdgeDestination.ADD_TRADE) },
+                    )
+
+                    GoldEdgeDestination.EQUITY_CURVE -> EquityCurveScreen(
+                        bundle = bundle,
+                        onDateRangeChange = vm::setDateRange,
+                        onStrategyChange = vm::setStrategyFilter,
+                        onDirectionChange = vm::setDirectionFilter,
+                        onResetFilters = vm::resetFilters,
+                        onAddTrade = { navigateTo(GoldEdgeDestination.ADD_TRADE) },
+                    )
+
+                    GoldEdgeDestination.STRATEGY_MANAGEMENT -> StrategyManagementScreen(
+                        bundle = bundle,
+                        onSaveStrategy = { vm.saveStrategy(it) },
+                        onDeleteStrategy = vm::deleteStrategy,
+                        onFilterByStrategy = { name ->
+                            vm.setStrategyFilter(name)
+                            navigateTo(GoldEdgeDestination.DASHBOARD)
+                        },
+                    )
+
+                    GoldEdgeDestination.IMPORT_EXPORT -> ImportExportScreen(
+                        bundle = bundle,
+                        onConfirmCsvImport = { trades -> vm.importTrades(trades) },
+                        onConfirmBackupRestore = vm::restoreFullBackup,
+                        onShowMessage = vm::showMessage,
+                    )
+
+                    GoldEdgeDestination.SETTINGS -> SettingsScreen(
+                        bundle = bundle,
+                        userEmail = userEmail,
+                        onSaveSettings = { vm.saveSettings(it) },
+                        onToggleDemoMode = vm::setDemoMode,
+                        onOpenBackupRestore = { navigateTo(GoldEdgeDestination.IMPORT_EXPORT) },
+                        onSignOut = {
+                            performSignOut(credentialManager, scope)
+                        },
+                    )
+                }
+            }
+
+            if (isExpanded) {
+                // Desktop / Tablet: Permanent Institutional Sidebar + Main Canvas
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background),
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier
+                            .width(250.dp)
+                            .fillMaxHeight(),
+                    ) {
+                        NavigationSidebarContent(
+                            currentDest = currentDest,
+                            tradeCount = bundle.allTrades.size,
+                            onSelect = ::navigateTo,
+                        )
+                    }
+                    Scaffold(
+                        contentWindowInsets = WindowInsets.safeDrawing,
+                        snackbarHost = { SnackbarHost(snackbarHostState) },
+                        containerColor = MaterialTheme.colorScheme.background,
+                        modifier = Modifier.weight(1f),
+                    ) { innerPadding ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(innerPadding),
+                        ) {
+                            contentSlot()
+                        }
+                    }
+                }
+            } else {
+                // Mobile: Full 14-section Navigation Drawer + Sleek Bottom Navigation Bar
+                ModalNavigationDrawer(
+                    drawerState = drawerState,
+                    drawerContent = {
+                        ModalDrawerSheet(
+                            drawerContainerColor = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.width(280.dp),
+                        ) {
+                            NavigationSidebarContent(
+                                currentDest = currentDest,
+                                tradeCount = bundle.allTrades.size,
+                                onSelect = ::navigateTo,
+                            )
+                        }
+                    },
+                ) {
+                    Scaffold(
+                        contentWindowInsets = WindowInsets.safeDrawing,
+                        containerColor = MaterialTheme.colorScheme.background,
+                        snackbarHost = { SnackbarHost(snackbarHostState) },
+                        topBar = {
+                            TopAppBar(
+                                title = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = "GOLD EDGE",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = tradingColors.gold,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = "· ${currentDest.label}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                },
+                                navigationIcon = {
+                                    IconButton(
+                                        onClick = { scope.launch { drawerState.open() } },
+                                        modifier = Modifier.testTag("open_nav_drawer_button"),
+                                    ) {
+                                        Icon(Icons.Filled.Menu, contentDescription = "Open navigation menu")
+                                    }
+                                },
+                                actions = {
+                                    IconButton(
+                                        onClick = { navigateTo(GoldEdgeDestination.SETTINGS) },
+                                        modifier = Modifier.testTag("top_settings_button"),
+                                    ) {
+                                        Icon(Icons.Filled.Settings, contentDescription = "Settings")
+                                    }
+                                },
+                                colors = TopAppBarDefaults.topAppBarColors(
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                ),
+                            )
+                        },
+                        bottomBar = {
+                            NavigationBar(
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                windowInsets = WindowInsets.navigationBars,
+                            ) {
+                                val quickTabs = listOf(
+                                    GoldEdgeDestination.DASHBOARD,
+                                    GoldEdgeDestination.TIME_ANALYSIS,
+                                    GoldEdgeDestination.ADD_TRADE,
+                                    GoldEdgeDestination.TRADE_HISTORY,
+                                    GoldEdgeDestination.EQUITY_CURVE,
+                                )
+                                quickTabs.forEach { tab ->
+                                    val selected = currentDest == tab
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = { navigateTo(tab) },
+                                        icon = {
+                                            Icon(
+                                                imageVector = destinationIcon(tab),
+                                                contentDescription = tab.label,
+                                            )
+                                        },
+                                        label = {
+                                            Text(tab.shortLabel, style = MaterialTheme.typography.labelSmall)
+                                        },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = tradingColors.gold,
+                                            selectedTextColor = tradingColors.gold,
+                                            indicatorColor = tradingColors.goldContainer,
+                                        ),
+                                        modifier = Modifier.testTag("bottom_tab_${tab.name.lowercase()}"),
+                                    )
+                                }
+                            }
+                        },
+                    ) { innerPadding ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(innerPadding),
+                        ) {
+                            contentSlot()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavigationSidebarContent(
+    currentDest: GoldEdgeDestination,
+    tradeCount: Int,
+    onSelect: (GoldEdgeDestination) -> Unit,
+) {
+    val tradingColors = LocalTradingColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 16.dp, horizontal = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.gold_edge_icon_1796707887350),
+                contentDescription = "Gold Edge icon",
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(9.dp)),
+            )
+            Spacer(Modifier.width(10.dp))
+            Column {
+                Text("GOLD EDGE", style = MaterialTheme.typography.titleMedium, color = tradingColors.gold, fontWeight = FontWeight.Bold)
+                Text("XAUUSD · $tradeCount trades · IST", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        HorizontalDivider(color = tradingColors.cardBorder, modifier = Modifier.padding(vertical = 8.dp))
+
+        val groups = listOf(
+            "JOURNAL CORE" to listOf(
+                GoldEdgeDestination.DASHBOARD,
+                GoldEdgeDestination.ADD_TRADE,
+                GoldEdgeDestination.TRADE_HISTORY,
+                GoldEdgeDestination.ANALYTICS,
+            ),
+            "EDGE & TIMING (IST)" to listOf(
+                GoldEdgeDestination.TIME_ANALYSIS,
+                GoldEdgeDestination.DAY_ANALYSIS,
+                GoldEdgeDestination.SESSION_ANALYSIS,
+                GoldEdgeDestination.STREAK_ANALYSIS,
+            ),
+            "RISK & CURVES" to listOf(
+                GoldEdgeDestination.DRAWDOWN_ANALYSIS,
+                GoldEdgeDestination.TRADING_CALENDAR,
+                GoldEdgeDestination.EQUITY_CURVE,
+            ),
+            "WORKSPACE" to listOf(
+                GoldEdgeDestination.STRATEGY_MANAGEMENT,
+                GoldEdgeDestination.IMPORT_EXPORT,
+                GoldEdgeDestination.SETTINGS,
+            ),
+        )
+
+        groups.forEach { (groupTitle, items) ->
+            Text(
+                text = groupTitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 4.dp),
+            )
+            items.forEach { dest ->
+                NavigationDrawerItem(
+                    label = { Text(dest.label, style = MaterialTheme.typography.bodyMedium) },
+                    selected = currentDest == dest,
+                    onClick = { onSelect(dest) },
+                    icon = { Icon(destinationIcon(dest), contentDescription = null, modifier = Modifier.size(20.dp)) },
+                    colors = NavigationDrawerItemDefaults.colors(
+                        selectedContainerColor = tradingColors.goldContainer,
+                        selectedIconColor = tradingColors.gold,
+                        selectedTextColor = tradingColors.gold,
+                    ),
+                    modifier = Modifier
+                        .height(46.dp)
+                        .testTag("nav_item_${dest.name.lowercase()}"),
+                )
+            }
+        }
+        Spacer(Modifier.height(20.dp))
+    }
+}
+
+private fun destinationIcon(dest: GoldEdgeDestination): ImageVector = when (dest) {
+    GoldEdgeDestination.DASHBOARD -> Icons.Filled.Dashboard
+    GoldEdgeDestination.ADD_TRADE -> Icons.Filled.AddCircle
+    GoldEdgeDestination.TRADE_HISTORY -> Icons.Filled.History
+    GoldEdgeDestination.ANALYTICS -> Icons.Filled.Analytics
+    GoldEdgeDestination.TIME_ANALYSIS -> Icons.Filled.Schedule
+    GoldEdgeDestination.DAY_ANALYSIS -> Icons.Filled.DateRange
+    GoldEdgeDestination.SESSION_ANALYSIS -> Icons.Filled.Public
+    GoldEdgeDestination.STREAK_ANALYSIS -> Icons.Filled.LocalFireDepartment
+    GoldEdgeDestination.DRAWDOWN_ANALYSIS -> Icons.Filled.TrendingDown
+    GoldEdgeDestination.TRADING_CALENDAR -> Icons.Filled.CalendarMonth
+    GoldEdgeDestination.EQUITY_CURVE -> Icons.Filled.ShowChart
+    GoldEdgeDestination.STRATEGY_MANAGEMENT -> Icons.Filled.Layers
+    GoldEdgeDestination.IMPORT_EXPORT -> Icons.Filled.ImportExport
+    GoldEdgeDestination.SETTINGS -> Icons.Filled.Settings
+}

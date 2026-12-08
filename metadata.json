@@ -1,0 +1,6 @@
+{
+  "name": "Gold Edge",
+  "description": "Gold (XAUUSD) backtesting journal and quantitative trading analytics app with IST time analysis, strategy tracking, drawdown, streaks, equity curves, trading calendar, and CSV import/export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

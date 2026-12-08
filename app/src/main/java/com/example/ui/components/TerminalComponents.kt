@@ -1,0 +1,538 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FilterAltOff
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Science
+import androidx.compose.material.icons.filled.Timeline
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.analytics.AnalyticsEngine
+import com.example.model.DateRangeFilter
+import com.example.model.TradeDirection
+import com.example.ui.theme.LocalTradingColors
+import com.example.ui.theme.MonoFontFamily
+
+@Composable
+fun TerminalCard(
+    modifier: Modifier = Modifier,
+    borderColor: Color = LocalTradingColors.current.cardBorder,
+    containerColor: Color = MaterialTheme.colorScheme.surface,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = containerColor,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            content = content,
+        )
+    }
+}
+
+@Composable
+fun KpiMetricCard(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    subValue: String? = null,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface,
+    formulaHint: String? = null,
+) {
+    val tradingColors = LocalTradingColors.current
+    var showFormula by remember { mutableStateOf(false) }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, tradingColors.cardBorder),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (formulaHint != null) {
+                    Icon(
+                        imageVector = Icons.Filled.Info,
+                        contentDescription = "Formula for $label",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clickable { showFormula = true },
+                    )
+                }
+            }
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontFamily = MonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = valueColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subValue.isNullOrBlank()) {
+                Text(
+                    text = subValue,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+
+    if (showFormula && formulaHint != null) {
+        AlertDialog(
+            onDismissRequest = { showFormula = false },
+            title = { Text(label, style = MaterialTheme.typography.titleLarge) },
+            text = { Text(formulaHint, style = MaterialTheme.typography.bodyMedium) },
+            confirmButton = {
+                TextButton(onClick = { showFormula = false }) { Text("Close") }
+            },
+        )
+    }
+}
+
+@Composable
+fun SectionHeader(
+    title: String,
+    subtitle: String? = null,
+    badge: String? = "IST (UTC+05:30)",
+    modifier: Modifier = Modifier,
+) {
+    val tradingColors = LocalTradingColors.current
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        if (!badge.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = tradingColors.goldContainer,
+                border = BorderStroke(1.dp, tradingColors.gold.copy(alpha = 0.35f)),
+            ) {
+                Text(
+                    text = badge,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tradingColors.gold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun DemoModeBanner(
+    onExitDemo: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tradingColors = LocalTradingColors.current
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = tradingColors.goldContainer,
+        border = BorderStroke(1.dp, tradingColors.gold),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Science,
+                    contentDescription = null,
+                    tint = tradingColors.gold,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "DEMO PREVIEW MODE — Isolated sample XAUUSD data (not mixed with your real journal)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tradingColors.gold,
+                )
+            }
+            TextButton(onClick = onExitDemo) {
+                Text("Exit Demo", color = tradingColors.gold, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+fun GlobalFilterBar(
+    filter: AnalyticsEngine.FilterCriteria,
+    strategyNames: List<String>,
+    onDateRangeChange: (DateRangeFilter, String, String) -> Unit,
+    onStrategyChange: (String?) -> Unit,
+    onDirectionChange: (TradeDirection?) -> Unit,
+    onReset: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tradingColors = LocalTradingColors.current
+    var showStrategyMenu by remember { mutableStateOf(false) }
+    var showCustomDateDialog by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DateRangeFilter.entries.forEach { range ->
+                val selected = filter.dateRange == range
+                FilterChip(
+                    selected = selected,
+                    onClick = {
+                        if (range == DateRangeFilter.CUSTOM) {
+                            showCustomDateDialog = true
+                        } else {
+                            onDateRangeChange(range, "", "")
+                        }
+                    },
+                    label = { Text(range.label, style = MaterialTheme.typography.labelMedium) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = tradingColors.goldContainer,
+                        selectedLabelColor = tradingColors.gold,
+                    ),
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // Strategy selector chip
+            Box {
+                FilterChip(
+                    selected = !filter.strategyName.isNullOrBlank(),
+                    onClick = { showStrategyMenu = true },
+                    label = {
+                        Text(
+                            text = "Strategy: ${filter.strategyName ?: "All"}",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = tradingColors.goldContainer,
+                        selectedLabelColor = tradingColors.gold,
+                    ),
+                )
+                DropdownMenu(
+                    expanded = showStrategyMenu,
+                    onDismissRequest = { showStrategyMenu = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("All Strategies") },
+                        onClick = {
+                            onStrategyChange(null)
+                            showStrategyMenu = false
+                        },
+                    )
+                    strategyNames.forEach { sName ->
+                        DropdownMenuItem(
+                            text = { Text(sName) },
+                            onClick = {
+                                onStrategyChange(sName)
+                                showStrategyMenu = false
+                            },
+                        )
+                    }
+                }
+            }
+
+            // Direction chips
+            FilterChip(
+                selected = filter.direction == null,
+                onClick = { onDirectionChange(null) },
+                label = { Text("All Sides", style = MaterialTheme.typography.labelMedium) },
+            )
+            FilterChip(
+                selected = filter.direction == TradeDirection.BUY,
+                onClick = {
+                    onDirectionChange(if (filter.direction == TradeDirection.BUY) null else TradeDirection.BUY)
+                },
+                label = { Text("BUY", style = MaterialTheme.typography.labelMedium) },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = tradingColors.profitContainer,
+                    selectedLabelColor = tradingColors.profit,
+                ),
+            )
+            FilterChip(
+                selected = filter.direction == TradeDirection.SELL,
+                onClick = {
+                    onDirectionChange(if (filter.direction == TradeDirection.SELL) null else TradeDirection.SELL)
+                },
+                label = { Text("SELL", style = MaterialTheme.typography.labelMedium) },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = tradingColors.lossContainer,
+                    selectedLabelColor = tradingColors.loss,
+                ),
+            )
+
+            val hasActiveFilter = filter.dateRange != DateRangeFilter.ALL_TIME ||
+                !filter.strategyName.isNullOrBlank() ||
+                filter.direction != null
+            if (hasActiveFilter) {
+                IconButton(onClick = onReset) {
+                    Icon(
+                        imageVector = Icons.Filled.FilterAltOff,
+                        contentDescription = "Reset filters",
+                        tint = tradingColors.gold,
+                    )
+                }
+            }
+        }
+    }
+
+    if (showCustomDateDialog) {
+        var startInput by remember { mutableStateOf(filter.customStartDateIst.ifBlank { "2026-01-01" }) }
+        var endInput by remember { mutableStateOf(filter.customEndDateIst.ifBlank { "2026-12-31" }) }
+        AlertDialog(
+            onDismissRequest = { showCustomDateDialog = false },
+            title = { Text("Custom IST Date Range") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Enter dates in yyyy-MM-dd format (Asia/Kolkata).",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedTextField(
+                        value = startInput,
+                        onValueChange = { startInput = it },
+                        label = { Text("Start Date (IST)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = endInput,
+                        onValueChange = { endInput = it },
+                        label = { Text("End Date (IST)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onDateRangeChange(DateRangeFilter.CUSTOM, startInput.trim(), endInput.trim())
+                    showCustomDateDialog = false
+                }) { Text("Apply") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomDateDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+fun EmptyJournalState(
+    title: String,
+    subtitle: String,
+    onAddTrade: () -> Unit,
+    onEnableDemo: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val tradingColors = LocalTradingColors.current
+    TerminalCard(modifier = modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = tradingColors.goldContainer,
+                modifier = Modifier.size(52.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Filled.Timeline,
+                        contentDescription = null,
+                        tint = tradingColors.gold,
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = onAddTrade,
+                    modifier = Modifier.testTag("empty_add_trade_button"),
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Log Trade")
+                }
+                if (onEnableDemo != null) {
+                    OutlinedButton(
+                        onClick = onEnableDemo,
+                        modifier = Modifier.testTag("empty_demo_mode_button"),
+                    ) {
+                        Icon(Icons.Filled.Science, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Demo Preview")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun StatusPill(
+    text: String,
+    color: Color,
+    containerColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = containerColor,
+        modifier = modifier,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+        )
+    }
+}
+
+@Composable
+fun ErrorBanner(
+    message: String,
+    onDismiss: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val tradingColors = LocalTradingColors.current
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = tradingColors.lossContainer,
+        border = BorderStroke(1.dp, tradingColors.loss.copy(alpha = 0.5f)),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = tradingColors.loss,
+                modifier = Modifier.weight(1f),
+            )
+            if (onDismiss != null) {
+                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Filled.Close, contentDescription = "Dismiss error", tint = tradingColors.loss)
+                }
+            }
+        }
+    }
+}

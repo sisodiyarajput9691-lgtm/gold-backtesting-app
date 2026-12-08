@@ -1,0 +1,130 @@
+{
+  "entities": {
+    "Trade": {
+      "title": "Trade",
+      "description": "A manually backtested XAUUSD trade record with Asia/Kolkata (IST) timestamps, price levels, risk metrics, session classification, and journal metadata.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "tradeCode": { "type": "string", "description": "Auto-generated readable Trade ID (e.g., GE-0001)" },
+        "instrument": { "type": "string", "description": "Trading instrument symbol, default XAUUSD" },
+        "strategyId": { "type": "string", "description": "Optional reference to a Strategy document ID" },
+        "strategyName": { "type": "string", "description": "Strategy name label" },
+        "setupName": { "type": "string", "description": "Trade setup pattern name" },
+        "direction": { "type": "string", "enum": ["BUY", "SELL"], "description": "Trade direction" },
+        "status": { "type": "string", "enum": ["WIN", "LOSS", "BREAKEVEN"], "description": "Resolved trade status" },
+        "entryEpochMillis": { "type": "integer", "description": "UTC epoch millis derived from IST entry timestamp" },
+        "exitEpochMillis": { "type": "integer", "description": "UTC epoch millis derived from IST exit timestamp" },
+        "entryDateIst": { "type": "string", "description": "Entry date formatted yyyy-MM-dd in Asia/Kolkata" },
+        "entryTimeIst": { "type": "string", "description": "Entry time formatted HH:mm:ss in Asia/Kolkata" },
+        "exitDateIst": { "type": "string", "description": "Exit date formatted yyyy-MM-dd in Asia/Kolkata" },
+        "exitTimeIst": { "type": "string", "description": "Exit time formatted HH:mm:ss in Asia/Kolkata" },
+        "holdingDurationSeconds": { "type": "integer", "description": "Holding duration in seconds" },
+        "overnightTrade": { "type": "boolean", "description": "True when exit date in IST differs from entry date in IST" },
+        "entryPrice": { "type": "number", "description": "Trade entry price" },
+        "exitPrice": { "type": "number", "description": "Trade exit price" },
+        "stopLoss": { "type": "number", "description": "Optional Stop Loss price" },
+        "takeProfit": { "type": "number", "description": "Optional Take Profit price" },
+        "mfe": { "type": "number", "description": "Optional Maximum Favorable Excursion" },
+        "mae": { "type": "number", "description": "Optional Maximum Adverse Excursion" },
+        "riskAmount": { "type": "number", "description": "Risk amount in currency" },
+        "riskPercent": { "type": "number", "description": "Risk percentage of account" },
+        "rewardAmount": { "type": "number", "description": "Planned reward amount in currency" },
+        "actualPnl": { "type": "number", "description": "Realized P&L in currency" },
+        "rMultiple": { "type": "number", "description": "Realized result in R-Multiples" },
+        "plannedRR": { "type": "number", "description": "Planned Risk-to-Reward ratio" },
+        "realizedRR": { "type": "number", "description": "Actual realized Risk-to-Reward ratio" },
+        "sessionName": { "type": "string", "description": "Trading session (ASIA, LONDON, NEW_YORK, CUSTOM)" },
+        "entryReason": { "type": "string", "description": "Reasoning for entering the trade" },
+        "exitReason": { "type": "string", "description": "Reasoning for exiting the trade" },
+        "notes": { "type": "string", "description": "Journal notes" },
+        "ruleFollowed": { "type": "boolean", "description": "Whether trading plan rules were followed" },
+        "screenshotUri": { "type": "string", "description": "Optional local photo picker URI for trade chart screenshot" },
+        "tags": { "type": "array", "description": "Optional tags (max 15)" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" }
+      },
+      "required": [
+        "userId", "tradeCode", "instrument", "strategyId", "strategyName", "setupName",
+        "direction", "status", "entryEpochMillis", "exitEpochMillis", "entryDateIst",
+        "entryTimeIst", "exitDateIst", "exitTimeIst", "holdingDurationSeconds",
+        "overnightTrade", "entryPrice", "exitPrice", "riskAmount", "riskPercent",
+        "rewardAmount", "actualPnl", "rMultiple", "plannedRR", "realizedRR",
+        "sessionName", "entryReason", "exitReason", "notes", "ruleFollowed",
+        "tags", "createdAt", "updatedAt"
+      ]
+    },
+    "Strategy": {
+      "title": "Strategy",
+      "description": "A user-defined Gold backtesting strategy with setup rules and risk parameters.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "name": { "type": "string", "description": "Strategy display name" },
+        "description": { "type": "string", "description": "Strategy overview" },
+        "setupRules": { "type": "string", "description": "Entry and exit checklist rules" },
+        "riskParameters": { "type": "string", "description": "Risk management notes" },
+        "defaultRiskPercent": { "type": "number", "description": "Default risk percent per trade" },
+        "defaultPlannedRR": { "type": "number", "description": "Default target R:R ratio" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" }
+      },
+      "required": [
+        "userId", "name", "description", "setupRules", "riskParameters",
+        "defaultRiskPercent", "defaultPlannedRR", "createdAt", "updatedAt"
+      ]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Per-user backtesting journal settings including initial balance, IST session windows, breakeven handling, and display preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "initialBalance": { "type": "number", "description": "Starting backtest balance" },
+        "defaultInstrument": { "type": "string", "description": "Default instrument, e.g. XAUUSD" },
+        "defaultCurrency": { "type": "string", "description": "Display currency code, e.g. USD" },
+        "timezone": { "type": "string", "description": "Fixed to Asia/Kolkata" },
+        "defaultRiskPercent": { "type": "number", "description": "Default risk % per trade" },
+        "contractMultiplier": { "type": "number", "description": "Configurable dollar-per-point conversion factor" },
+        "asiaStartMinute": { "type": "integer", "description": "Asia session start in IST minutes from 00:00" },
+        "asiaEndMinute": { "type": "integer", "description": "Asia session end in IST minutes from 00:00" },
+        "londonStartMinute": { "type": "integer", "description": "London session start in IST minutes from 00:00" },
+        "londonEndMinute": { "type": "integer", "description": "London session end in IST minutes from 00:00" },
+        "newYorkStartMinute": { "type": "integer", "description": "New York session start in IST minutes from 00:00" },
+        "newYorkEndMinute": { "type": "integer", "description": "New York session end in IST minutes from 00:00" },
+        "customSessionName": { "type": "string", "description": "Custom session display label" },
+        "customStartMinute": { "type": "integer", "description": "Custom session start in IST minutes from 00:00" },
+        "customEndMinute": { "type": "integer", "description": "Custom session end in IST minutes from 00:00" },
+        "timeBucketMode": { "type": "string", "enum": ["HOURLY", "HALF_HOUR", "CUSTOM"] },
+        "customIntervalMinutes": { "type": "integer", "description": "Custom time bucket interval in minutes" },
+        "breakevenMode": { "type": "string", "enum": ["BREAK_STREAK", "IGNORE", "SEPARATE"] },
+        "winRateDenominatorMode": { "type": "string", "enum": ["ALL_TRADES", "EXCLUDE_BREAKEVEN"] },
+        "darkThemeEnabled": { "type": "boolean", "description": "Dark theme toggle (default true)" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" }
+      },
+      "required": [
+        "userId", "initialBalance", "defaultInstrument", "defaultCurrency", "timezone",
+        "defaultRiskPercent", "contractMultiplier", "asiaStartMinute", "asiaEndMinute",
+        "londonStartMinute", "londonEndMinute", "newYorkStartMinute", "newYorkEndMinute",
+        "customSessionName", "customStartMinute", "customEndMinute", "timeBucketMode",
+        "customIntervalMinutes", "breakevenMode", "winRateDenominatorMode",
+        "darkThemeEnabled", "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/trades/{tradeId}": {
+      "schema": { "$ref": "#/entities/Trade" },
+      "description": "User-isolated Gold backtesting trade entries."
+    },
+    "/users/{userId}/strategies/{strategyId}": {
+      "schema": { "$ref": "#/entities/Strategy" },
+      "description": "User-isolated Gold trading strategies."
+    },
+    "/users/{userId}/settings/{settingsId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "User-isolated backtesting journal preferences and IST session boundaries."
+    }
+  }
+}

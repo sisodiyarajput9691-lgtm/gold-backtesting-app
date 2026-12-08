@@ -1,0 +1,232 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable zero-trust helper primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isNumber(v) {
+      return v is int || v is float;
+    }
+
+    // --- Validation Blueprints ---
+
+    function isValidTrade(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.tradeCode is string && data.tradeCode.size() >= 1 && data.tradeCode.size() <= 40 &&
+        data.instrument is string && data.instrument.size() >= 1 && data.instrument.size() <= 20 &&
+        data.strategyId is string && data.strategyId.size() <= 128 &&
+        data.strategyName is string && data.strategyName.size() >= 1 && data.strategyName.size() <= 80 &&
+        data.setupName is string && data.setupName.size() <= 100 &&
+        data.direction in ['BUY', 'SELL'] &&
+        data.status in ['WIN', 'LOSS', 'BREAKEVEN'] &&
+        data.entryEpochMillis is int && data.entryEpochMillis >= 0 &&
+        data.exitEpochMillis is int && data.exitEpochMillis >= data.entryEpochMillis &&
+        data.entryDateIst is string && data.entryDateIst.size() == 10 &&
+        data.entryTimeIst is string && data.entryTimeIst.size() == 8 &&
+        data.exitDateIst is string && data.exitDateIst.size() == 10 &&
+        data.exitTimeIst is string && data.exitTimeIst.size() == 8 &&
+        data.holdingDurationSeconds is int && data.holdingDurationSeconds >= 0 &&
+        data.overnightTrade is bool &&
+        isNumber(data.entryPrice) && data.entryPrice >= 0 &&
+        isNumber(data.exitPrice) && data.exitPrice >= 0 &&
+        (!('stopLoss' in data) || data.stopLoss == null || (isNumber(data.stopLoss) && data.stopLoss >= 0)) &&
+        (!('takeProfit' in data) || data.takeProfit == null || (isNumber(data.takeProfit) && data.takeProfit >= 0)) &&
+        (!('mfe' in data) || data.mfe == null || isNumber(data.mfe)) &&
+        (!('mae' in data) || data.mae == null || isNumber(data.mae)) &&
+        isNumber(data.riskAmount) && data.riskAmount >= 0 &&
+        isNumber(data.riskPercent) && data.riskPercent >= 0 && data.riskPercent <= 100 &&
+        isNumber(data.rewardAmount) && data.rewardAmount >= 0 &&
+        isNumber(data.actualPnl) &&
+        isNumber(data.rMultiple) &&
+        isNumber(data.plannedRR) && data.plannedRR >= 0 &&
+        isNumber(data.realizedRR) &&
+        data.sessionName is string && data.sessionName.size() >= 1 && data.sessionName.size() <= 40 &&
+        data.entryReason is string && data.entryReason.size() <= 500 &&
+        data.exitReason is string && data.exitReason.size() <= 500 &&
+        data.notes is string && data.notes.size() <= 2000 &&
+        data.ruleFollowed is bool &&
+        (!('screenshotUri' in data) || data.screenshotUri == null || (data.screenshotUri is string && data.screenshotUri.size() <= 1000)) &&
+        data.tags is list && data.tags.size() <= 15 && (data.tags.size() == 0 || data.tags[0] is string) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidStrategy(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.description is string && data.description.size() <= 1000 &&
+        data.setupRules is string && data.setupRules.size() <= 2000 &&
+        data.riskParameters is string && data.riskParameters.size() <= 500 &&
+        isNumber(data.defaultRiskPercent) && data.defaultRiskPercent >= 0 && data.defaultRiskPercent <= 100 &&
+        isNumber(data.defaultPlannedRR) && data.defaultPlannedRR >= 0 && data.defaultPlannedRR <= 100 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidUserSettings(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        isNumber(data.initialBalance) && data.initialBalance > 0 &&
+        data.defaultInstrument is string && data.defaultInstrument.size() >= 1 && data.defaultInstrument.size() <= 20 &&
+        data.defaultCurrency is string && data.defaultCurrency.size() >= 1 && data.defaultCurrency.size() <= 10 &&
+        data.timezone is string && data.timezone == 'Asia/Kolkata' &&
+        isNumber(data.defaultRiskPercent) && data.defaultRiskPercent >= 0 && data.defaultRiskPercent <= 100 &&
+        isNumber(data.contractMultiplier) && data.contractMultiplier > 0 &&
+        data.asiaStartMinute is int && data.asiaStartMinute >= 0 && data.asiaStartMinute <= 1439 &&
+        data.asiaEndMinute is int && data.asiaEndMinute >= 0 && data.asiaEndMinute <= 1439 &&
+        data.londonStartMinute is int && data.londonStartMinute >= 0 && data.londonStartMinute <= 1439 &&
+        data.londonEndMinute is int && data.londonEndMinute >= 0 && data.londonEndMinute <= 1439 &&
+        data.newYorkStartMinute is int && data.newYorkStartMinute >= 0 && data.newYorkStartMinute <= 1439 &&
+        data.newYorkEndMinute is int && data.newYorkEndMinute >= 0 && data.newYorkEndMinute <= 1439 &&
+        data.customSessionName is string && data.customSessionName.size() >= 1 && data.customSessionName.size() <= 40 &&
+        data.customStartMinute is int && data.customStartMinute >= 0 && data.customStartMinute <= 1439 &&
+        data.customEndMinute is int && data.customEndMinute >= 0 && data.customEndMinute <= 1439 &&
+        data.timeBucketMode in ['HOURLY', 'HALF_HOUR', 'CUSTOM'] &&
+        data.customIntervalMinutes is int && data.customIntervalMinutes >= 15 && data.customIntervalMinutes <= 240 &&
+        data.breakevenMode in ['BREAK_STREAK', 'IGNORE', 'SEPARATE'] &&
+        data.winRateDenominatorMode in ['ALL_TRADES', 'EXCLUDE_BREAKEVEN'] &&
+        data.darkThemeEnabled is bool &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // --- Collection Rules ---
+
+    match /users/{userId}/trades/{tradeId} {
+      allow get: if isOwner(userId) && isValidId(tradeId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(tradeId) &&
+        incoming().keys().hasAll([
+          'userId', 'tradeCode', 'instrument', 'strategyId', 'strategyName', 'setupName',
+          'direction', 'status', 'entryEpochMillis', 'exitEpochMillis', 'entryDateIst',
+          'entryTimeIst', 'exitDateIst', 'exitTimeIst', 'holdingDurationSeconds',
+          'overnightTrade', 'entryPrice', 'exitPrice', 'riskAmount', 'riskPercent',
+          'rewardAmount', 'actualPnl', 'rMultiple', 'plannedRR', 'realizedRR',
+          'sessionName', 'entryReason', 'exitReason', 'notes', 'ruleFollowed',
+          'tags', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'tradeCode', 'instrument', 'strategyId', 'strategyName', 'setupName',
+          'direction', 'status', 'entryEpochMillis', 'exitEpochMillis', 'entryDateIst',
+          'entryTimeIst', 'exitDateIst', 'exitTimeIst', 'holdingDurationSeconds',
+          'overnightTrade', 'entryPrice', 'exitPrice', 'stopLoss', 'takeProfit', 'mfe', 'mae',
+          'riskAmount', 'riskPercent', 'rewardAmount', 'actualPnl', 'rMultiple', 'plannedRR',
+          'realizedRR', 'sessionName', 'entryReason', 'exitReason', 'notes', 'ruleFollowed',
+          'screenshotUri', 'tags', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidTrade(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(tradeId) &&
+        isValidTrade(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'tradeCode', 'instrument', 'strategyId', 'strategyName', 'setupName',
+          'direction', 'status', 'entryEpochMillis', 'exitEpochMillis', 'entryDateIst',
+          'entryTimeIst', 'exitDateIst', 'exitTimeIst', 'holdingDurationSeconds',
+          'overnightTrade', 'entryPrice', 'exitPrice', 'stopLoss', 'takeProfit', 'mfe', 'mae',
+          'riskAmount', 'riskPercent', 'rewardAmount', 'actualPnl', 'rMultiple', 'plannedRR',
+          'realizedRR', 'sessionName', 'entryReason', 'exitReason', 'notes', 'ruleFollowed',
+          'screenshotUri', 'tags', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isValidId(tradeId);
+    }
+
+    match /users/{userId}/strategies/{strategyId} {
+      allow get: if isOwner(userId) && isValidId(strategyId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(strategyId) &&
+        incoming().keys().hasAll([
+          'userId', 'name', 'description', 'setupRules', 'riskParameters',
+          'defaultRiskPercent', 'defaultPlannedRR', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'name', 'description', 'setupRules', 'riskParameters',
+          'defaultRiskPercent', 'defaultPlannedRR', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidStrategy(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(strategyId) &&
+        isValidStrategy(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'description', 'setupRules', 'riskParameters',
+          'defaultRiskPercent', 'defaultPlannedRR', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isValidId(strategyId);
+    }
+
+    match /users/{userId}/settings/{settingsId} {
+      allow get: if isOwner(userId) && isValidId(settingsId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(settingsId) &&
+        incoming().keys().hasAll([
+          'userId', 'initialBalance', 'defaultInstrument', 'defaultCurrency', 'timezone',
+          'defaultRiskPercent', 'contractMultiplier', 'asiaStartMinute', 'asiaEndMinute',
+          'londonStartMinute', 'londonEndMinute', 'newYorkStartMinute', 'newYorkEndMinute',
+          'customSessionName', 'customStartMinute', 'customEndMinute', 'timeBucketMode',
+          'customIntervalMinutes', 'breakevenMode', 'winRateDenominatorMode',
+          'darkThemeEnabled', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'initialBalance', 'defaultInstrument', 'defaultCurrency', 'timezone',
+          'defaultRiskPercent', 'contractMultiplier', 'asiaStartMinute', 'asiaEndMinute',
+          'londonStartMinute', 'londonEndMinute', 'newYorkStartMinute', 'newYorkEndMinute',
+          'customSessionName', 'customStartMinute', 'customEndMinute', 'timeBucketMode',
+          'customIntervalMinutes', 'breakevenMode', 'winRateDenominatorMode',
+          'darkThemeEnabled', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidUserSettings(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(settingsId) &&
+        isValidUserSettings(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'initialBalance', 'defaultInstrument', 'defaultCurrency', 'timezone',
+          'defaultRiskPercent', 'contractMultiplier', 'asiaStartMinute', 'asiaEndMinute',
+          'londonStartMinute', 'londonEndMinute', 'newYorkStartMinute', 'newYorkEndMinute',
+          'customSessionName', 'customStartMinute', 'customEndMinute', 'timeBucketMode',
+          'customIntervalMinutes', 'breakevenMode', 'winRateDenominatorMode',
+          'darkThemeEnabled', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isValidId(settingsId);
+    }
+  }
+}
