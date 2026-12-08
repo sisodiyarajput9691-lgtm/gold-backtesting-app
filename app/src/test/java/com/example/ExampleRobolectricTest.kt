@@ -16,7 +16,7 @@ class ExampleRobolectricTest {
   fun `read string from context`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val appName = context.getString(R.string.app_name)
-    assertEquals("Gold Edge", appName)
+    assertEquals("Gold Backtesting", appName)
     val dbId = context.getString(R.string.firestore_database_id)
     assert(dbId.isNotBlank())
   }
