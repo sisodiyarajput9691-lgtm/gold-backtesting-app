@@ -278,8 +278,10 @@ fun TradingCalendarScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Column {
+                                val entry12h = IstTimeEngine.formatStoredTime12Hour(t.entryTimeIst, t.entryEpochMillis)
+                                val exit12h = IstTimeEngine.formatStoredTime12Hour(t.exitTimeIst, t.exitEpochMillis)
                                 Text("${t.tradeCode} · ${t.direction} · ${t.strategyName}", style = MaterialTheme.typography.titleSmall)
-                                Text("${t.entryTimeIst} → ${t.exitTimeIst} IST (${t.sessionName})", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("$entry12h → $exit12h IST (${t.sessionName})", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Text(
                                 text = AnalyticsEngine.formatCurrency(t.actualPnl, currency, true),

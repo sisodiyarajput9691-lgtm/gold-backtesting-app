@@ -14,14 +14,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Backup
-import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -42,6 +43,7 @@ import com.example.model.BreakevenMode
 import com.example.model.TimeBucketMode
 import com.example.model.UserSettings
 import com.example.model.WinRateDenominatorMode
+import com.example.ui.components.IstTimePickerDialog
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.TerminalCard
 import com.example.ui.theme.LocalTradingColors
@@ -50,11 +52,9 @@ import com.example.viewmodel.GoldEdgeUiBundle
 @Composable
 fun SettingsScreen(
     bundle: GoldEdgeUiBundle,
-    userEmail: String?,
     onSaveSettings: (UserSettings) -> Unit,
     onToggleDemoMode: (Boolean) -> Unit,
     onOpenBackupRestore: () -> Unit,
-    onSignOut: () -> Unit,
 ) {
     val tradingColors = LocalTradingColors.current
     val s = bundle.settings
@@ -91,7 +91,7 @@ fun SettingsScreen(
     ) {
         SectionHeader(
             title = "Journal & Analytics Settings",
-            subtitle = "Synced to Cloud Firestore · Timezone fixed to Asia/Kolkata (IST, UTC+05:30)",
+            subtitle = "Stored locally with Room SQLite · Timezone fixed to Asia/Kolkata (IST, UTC+05:30)",
         )
 
         // Account & Risk Defaults
@@ -153,9 +153,9 @@ fun SettingsScreen(
 
         // Editable IST Session Boundaries (DST-aware)
         TerminalCard(modifier = Modifier.fillMaxWidth()) {
-            Text("Trading Session Boundaries (IST 24h)", style = MaterialTheme.typography.titleMedium, color = tradingColors.gold)
+            Text("Trading Session Boundaries (IST · 12h AM/PM)", style = MaterialTheme.typography.titleMedium, color = tradingColors.gold)
             Text(
-                "Edit freely when US/UK Daylight Saving Time shifts London or New York hours. Overnight windows (e.g., 17:30 → 03:00) are supported.",
+                "Edit freely when US/UK Daylight Saving Time shifts London or New York hours. Overnight windows (e.g., 05:30 PM → 03:00 AM) are supported.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -314,24 +314,24 @@ fun SettingsScreen(
             Text("Save Settings")
         }
 
-        // Account Sign-Out
+        // Local Storage Status
         TerminalCard(modifier = Modifier.fillMaxWidth()) {
-            Text("Google Account Sync", style = MaterialTheme.typography.titleMedium)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Filled.Storage,
+                    contentDescription = null,
+                    tint = tradingColors.gold,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("On-Device Room Database", style = MaterialTheme.typography.titleMedium)
+            }
+            Spacer(Modifier.height(6.dp))
             Text(
-                text = "Signed in as ${userEmail ?: "Google Trader"}",
+                text = "All trades, strategies, and preferences are saved privately on this device with Room SQLite. No account or login is required. Use Import / Export anytime to create CSV, Excel, or JSON backups.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Spacer(Modifier.height(10.dp))
-            OutlinedButton(
-                onClick = onSignOut,
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = tradingColors.loss),
-                modifier = Modifier.fillMaxWidth().testTag("sign_out_button"),
-            ) {
-                Icon(Icons.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Sign Out")
-            }
         }
         Spacer(Modifier.height(24.dp))
     }
@@ -345,23 +345,68 @@ private fun SessionTimeRow(
     onStartChange: (String) -> Unit,
     onEndChange: (String) -> Unit,
 ) {
+    val tradingColors = LocalTradingColors.current
+    var showStartPicker by remember { mutableStateOf(false) }
+    var showEndPicker by remember { mutableStateOf(false) }
+
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(label, style = MaterialTheme.typography.labelMedium)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
             OutlinedTextField(
                 value = start,
                 onValueChange = onStartChange,
-                label = { Text("Start (HH:mm)") },
+                label = { Text("Start (AM/PM)") },
                 singleLine = true,
+                trailingIcon = {
+                    IconButton(onClick = { showStartPicker = true }) {
+                        Icon(
+                            imageVector = Icons.Filled.AccessTime,
+                            contentDescription = "Pick $label start time",
+                            tint = tradingColors.gold,
+                        )
+                    }
+                },
                 modifier = Modifier.weight(1f),
             )
             OutlinedTextField(
                 value = end,
                 onValueChange = onEndChange,
-                label = { Text("End (HH:mm)") },
+                label = { Text("End (AM/PM)") },
                 singleLine = true,
+                trailingIcon = {
+                    IconButton(onClick = { showEndPicker = true }) {
+                        Icon(
+                            imageVector = Icons.Filled.AccessTime,
+                            contentDescription = "Pick $label end time",
+                            tint = tradingColors.gold,
+                        )
+                    }
+                },
                 modifier = Modifier.weight(1f),
             )
         }
+    }
+
+    if (showStartPicker) {
+        IstTimePickerDialog(
+            title = "$label Start",
+            initialTimeText = start,
+            onConfirm = { picked ->
+                onStartChange(picked)
+                showStartPicker = false
+            },
+            onDismiss = { showStartPicker = false },
+        )
+    }
+    if (showEndPicker) {
+        IstTimePickerDialog(
+            title = "$label End",
+            initialTimeText = end,
+            onConfirm = { picked ->
+                onEndChange(picked)
+                showEndPicker = false
+            },
+            onDismiss = { showEndPicker = false },
+        )
     }
 }

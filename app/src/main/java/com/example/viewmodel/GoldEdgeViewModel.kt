@@ -14,7 +14,6 @@ import com.example.model.Trade
 import com.example.model.TradeDirection
 import com.example.model.TradeStatus
 import com.example.model.UserSettings
-import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -69,7 +68,6 @@ data class GoldEdgeUiBundle(
 
 class GoldEdgeViewModel(
     private val repository: GoldEdgeRepository,
-    val currentUserId: String,
 ) : ViewModel() {
 
     private val _filter = MutableStateFlow(AnalyticsEngine.FilterCriteria())
@@ -90,43 +88,31 @@ class GoldEdgeViewModel(
     private val _isSaving = MutableStateFlow(false)
     val isSaving: StateFlow<Boolean> = _isSaving.asStateFlow()
 
-    // Real-time Firestore flows with strict two-tier CancellationException / Firestore error unwrapping
-    private val tradesStream: StateFlow<UiState<List<Trade>>> = repository.observeTrades(currentUserId)
+    // Reactive local Room Database flows (no login or network required)
+    private val tradesStream: StateFlow<UiState<List<Trade>>> = repository.observeTrades()
         .map<List<Trade>, UiState<List<Trade>>> { UiState.Success(it) }
         .catch { error ->
-            val fsError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (fsError == null && error is CancellationException) throw error
-            val root = fsError ?: error
-            Log.w(TAG, "Error observing trades", root)
-            emit(UiState.Error(root.message ?: "Failed to load trades from Firestore"))
+            if (error is CancellationException) throw error
+            Log.w(TAG, "Error observing local trades", error)
+            emit(UiState.Error(error.message ?: "Failed to load trades from local database"))
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
-    private val strategiesStream: StateFlow<UiState<List<Strategy>>> = repository.observeStrategies(currentUserId)
+    private val strategiesStream: StateFlow<UiState<List<Strategy>>> = repository.observeStrategies()
         .map<List<Strategy>, UiState<List<Strategy>>> { UiState.Success(it) }
         .catch { error ->
-            val fsError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (fsError == null && error is CancellationException) throw error
-            val root = fsError ?: error
-            Log.w(TAG, "Error observing strategies", root)
-            emit(UiState.Error(root.message ?: "Failed to load strategies"))
+            if (error is CancellationException) throw error
+            Log.w(TAG, "Error observing local strategies", error)
+            emit(UiState.Error(error.message ?: "Failed to load strategies"))
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
-    private val settingsStream: StateFlow<UiState<UserSettings>> = repository.observeSettings(currentUserId)
+    private val settingsStream: StateFlow<UiState<UserSettings>> = repository.observeSettings()
         .map<UserSettings, UiState<UserSettings>> { UiState.Success(it) }
         .catch { error ->
-            val fsError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (fsError == null && error is CancellationException) throw error
-            val root = fsError ?: error
-            Log.w(TAG, "Error observing settings", root)
-            emit(UiState.Error(root.message ?: "Failed to load settings"))
+            if (error is CancellationException) throw error
+            Log.w(TAG, "Error observing local settings", error)
+            emit(UiState.Error(error.message ?: "Failed to load settings"))
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
@@ -147,7 +133,7 @@ class GoldEdgeViewModel(
             settingsState is UiState.Error -> settingsState.message
             else -> null
         }
-        val settings = (settingsState as? UiState.Success)?.data ?: UserSettings(userId = currentUserId)
+        val settings = (settingsState as? UiState.Success)?.data ?: UserSettings()
         val realTrades = (tradesState as? UiState.Success)?.data.orEmpty()
         val realStrategies = (strategiesState as? UiState.Success)?.data.orEmpty()
 
@@ -252,7 +238,7 @@ class GoldEdgeViewModel(
         return String.format(Locale.US, "GE-%04d", count)
     }
 
-    // --- Real Firestore Mutations ---
+    // --- Local Room Database Mutations ---
 
     fun saveTrade(trade: Trade, isEdit: Boolean, onSuccess: () -> Unit = {}) {
         if (_demoMode.value) {
@@ -309,7 +295,7 @@ class GoldEdgeViewModel(
             _isSaving.value = false
             result.fold(
                 onSuccess = { count ->
-                    showMessage("Imported $count trade(s) into Cloud Firestore")
+                    showMessage("Imported $count trade(s) into local database")
                     onComplete(count)
                 },
                 onFailure = { e ->
@@ -403,14 +389,14 @@ class GoldEdgeViewModel(
 }
 
 /**
- * Isolated opt-in Demo Mode dataset — never stored in Firestore and never mixed with real trades.
+ * Isolated opt-in Demo Mode dataset — never stored in the local database and never mixed with real trades.
  */
 object DemoSampleData {
     fun buildDemoStrategies(): List<Strategy> = listOf(
         Strategy(
             id = "demo_s1",
             name = "London Liquidity Sweep",
-            description = "Fades Asian high/low sweeps during London open (12:30–16:00 IST).",
+            description = "Fades Asian high/low sweeps during London open (12:30 PM – 04:00 PM IST).",
             setupRules = "1. Mark Asia H/L\n2. Wait for sweep + M5 displacement\n3. Enter FVG retest",
             riskParameters = "1% fixed risk, minimum 2.0R target",
             defaultRiskPercent = 1.0,
@@ -419,7 +405,7 @@ object DemoSampleData {
         Strategy(
             id = "demo_s2",
             name = "NY Killzone Momentum",
-            description = "Continuation entries during London–NY overlap (17:30–21:00 IST).",
+            description = "Continuation entries during London–NY overlap (05:30 PM – 09:00 PM IST).",
             setupRules = "1. H1 trend alignment\n2. NY open pullback to VWAP/OB\n3. Trail stop after 1.5R",
             riskParameters = "0.75% risk per trade, 2.0R–3.0R target",
             defaultRiskPercent = 0.75,

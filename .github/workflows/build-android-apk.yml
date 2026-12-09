@@ -29,52 +29,6 @@ jobs:
           echo "Detected Gradle project root: $GRADLE_ROOT"
           echo "gradle_root=$GRADLE_ROOT" >> "$GITHUB_OUTPUT"
 
-      - name: Prepare Firebase google-services.json
-        working-directory: ${{ steps.locate.outputs.gradle_root }}
-        env:
-          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
-        run: |
-          TARGET_FILE="app/google-services.json"
-          if [ -f "$TARGET_FILE" ] && [ -s "$TARGET_FILE" ]; then
-            echo "Using existing $TARGET_FILE from repository."
-          elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
-            echo "Decoding GOOGLE_SERVICES_JSON_BASE64 secret into $TARGET_FILE..."
-            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n ' | base64 -d > "$TARGET_FILE"
-          else
-            echo "::error::Missing Firebase configuration: app/google-services.json is not in the repository and the GitHub Actions secret GOOGLE_SERVICES_JSON_BASE64 is not set. Add GOOGLE_SERVICES_JSON_BASE64 (base64-encoded google-services.json for com.aistudio.goldedge.vxkrmn from Firebase Console) under Repository Settings -> Secrets and variables -> Actions, then re-run this workflow."
-            exit 1
-          fi
-
-          python3 - "$TARGET_FILE" <<'PY'
-          import json, sys
-          path = sys.argv[1]
-          try:
-              with open(path, "r", encoding="utf-8") as f:
-                  data = json.load(f)
-          except Exception as exc:
-              print(f"::error::Invalid JSON in {path}: {exc}")
-              sys.exit(1)
-
-          clients = data.get("client") or []
-          matched = None
-          for c in clients:
-              pkg = (c.get("client_info") or {}).get("android_client_info", {}).get("package_name")
-              if pkg == "com.aistudio.goldedge.vxkrmn":
-                  matched = c
-                  break
-          if not matched:
-              print("::error::app/google-services.json does not contain an Android client for package com.aistudio.goldedge.vxkrmn.")
-              sys.exit(1)
-
-          oauth_clients = matched.get("oauth_client") or []
-          has_web_client = any(oc.get("client_type") == 3 for oc in oauth_clients)
-          if not has_web_client:
-              print("::error::app/google-services.json is missing a Web OAuth client (client_type 3), which is required to generate R.string.default_web_client_id for Google Sign-In.")
-              sys.exit(1)
-
-          print("Verified app/google-services.json for com.aistudio.goldedge.vxkrmn (Web OAuth client present for default_web_client_id).")
-          PY
-
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
@@ -88,17 +42,11 @@ jobs:
 
       - name: Prepare debug signing keystore
         working-directory: ${{ steps.locate.outputs.gradle_root }}
-        env:
-          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ -f debug.keystore.base64 ]; then
             base64 -d debug.keystore.base64 > debug.keystore
-            echo "Restored registered debug.keystore from debug.keystore.base64"
-          elif [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > debug.keystore
-            echo "Restored debug.keystore from DEBUG_KEYSTORE_BASE64 secret"
+            echo "Restored debug.keystore from debug.keystore.base64"
           elif [ ! -f debug.keystore ]; then
-            echo "::warning::debug.keystore.base64 not found; generating a temporary debug keystore. Google Sign-In requires the SHA-1 registered in Firebase."
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -108,16 +56,19 @@ jobs:
               -keysize 2048 \
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
+            echo "Generated standard Android debug.keystore"
           fi
 
-      - name: Build Debug APK
+      - name: Run unit tests & build Debug APK
         working-directory: ${{ steps.locate.outputs.gradle_root }}
         run: |
           if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
             chmod +x gradlew
+            ./gradlew :app:testDebugUnitTest --tests "com.example.GoldEdgeAnalyticsTest" --tests "com.example.GoldEdgeRepositoryTest"
             ./gradlew :app:assembleDebug
           else
             echo "Gradle wrapper files omitted in repo; using provisioned Gradle 9.3.1"
+            gradle :app:testDebugUnitTest --tests "com.example.GoldEdgeAnalyticsTest" --tests "com.example.GoldEdgeRepositoryTest"
             gradle :app:assembleDebug
           fi
 

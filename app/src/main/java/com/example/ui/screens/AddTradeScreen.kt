@@ -20,8 +20,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Calculate
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.NightsStay
 import androidx.compose.material.icons.filled.Save
@@ -62,6 +64,8 @@ import com.example.model.TradeDirection
 import com.example.model.TradeStatus
 import com.example.model.UserSettings
 import com.example.ui.components.ErrorBanner
+import com.example.ui.components.IstDatePickerDialog
+import com.example.ui.components.IstTimePickerDialog
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
@@ -96,11 +100,30 @@ fun AddTradeScreen(
     var direction by remember(editingTrade) { mutableStateOf(editingTrade?.directionEnum() ?: TradeDirection.BUY) }
     var status by remember(editingTrade) { mutableStateOf(editingTrade?.statusEnum() ?: TradeStatus.WIN) }
 
-    // Exact IST entry & exit timestamps (24h with seconds)
-    var entryDateIst by remember(editingTrade) { mutableStateOf(editingTrade?.entryDateIst?.ifBlank { nowIst.dateString } ?: nowIst.dateString) }
-    var entryTimeIst by remember(editingTrade) { mutableStateOf(editingTrade?.entryTimeIst?.ifBlank { "13:00:00" } ?: "13:00:00") }
-    var exitDateIst by remember(editingTrade) { mutableStateOf(editingTrade?.exitDateIst?.ifBlank { nowIst.dateString } ?: nowIst.dateString) }
-    var exitTimeIst by remember(editingTrade) { mutableStateOf(editingTrade?.exitTimeIst?.ifBlank { "14:30:00" } ?: "14:30:00") }
+    // Exact IST entry & exit timestamps displayed in 12-hour AM/PM format
+    var entryDateIst by remember(editingTrade) {
+        mutableStateOf(editingTrade?.entryDateIst?.ifBlank { nowIst.dateString } ?: nowIst.dateString)
+    }
+    var entryTimeIst by remember(editingTrade) {
+        mutableStateOf(
+            editingTrade?.let { IstTimeEngine.formatStoredTime12Hour(it.entryTimeIst, it.entryEpochMillis) }
+                ?: "01:00 PM"
+        )
+    }
+    var exitDateIst by remember(editingTrade) {
+        mutableStateOf(editingTrade?.exitDateIst?.ifBlank { nowIst.dateString } ?: nowIst.dateString)
+    }
+    var exitTimeIst by remember(editingTrade) {
+        mutableStateOf(
+            editingTrade?.let { IstTimeEngine.formatStoredTime12Hour(it.exitTimeIst, it.exitEpochMillis) }
+                ?: "02:30 PM"
+        )
+    }
+
+    var showEntryDatePicker by remember { mutableStateOf(false) }
+    var showEntryTimePicker by remember { mutableStateOf(false) }
+    var showExitDatePicker by remember { mutableStateOf(false) }
+    var showExitTimePicker by remember { mutableStateOf(false) }
 
     // Price levels
     var entryPrice by remember(editingTrade) { mutableStateOf(editingTrade?.entryPrice?.takeIf { it > 0 }?.toString() ?: "") }
@@ -229,16 +252,16 @@ fun AddTradeScreen(
         }
         val eIst = IstTimeEngine.parseIstDateTime(entryDateIst, entryTimeIst)
         if (eIst == null) {
-            validationError = "Invalid IST Entry Date (yyyy-MM-dd) or Time (HH:mm or HH:mm:ss)."
+            validationError = "Invalid IST Entry Date (yyyy-MM-dd) or Time (hh:mm AM/PM, e.g., 09:05 AM)."
             return null
         }
         val xIst = IstTimeEngine.parseIstDateTime(exitDateIst, exitTimeIst)
         if (xIst == null) {
-            validationError = "Invalid IST Exit Date (yyyy-MM-dd) or Time (HH:mm or HH:mm:ss)."
+            validationError = "Invalid IST Exit Date (yyyy-MM-dd) or Time (hh:mm AM/PM, e.g., 02:45 PM)."
             return null
         }
         if (xIst.epochMillis < eIst.epochMillis) {
-            validationError = "Exit timestamp (${xIst.dateString} ${xIst.timeString} IST) cannot be earlier than entry timestamp."
+            validationError = "Exit timestamp (${xIst.dateString} ${xIst.time12Hour} IST) cannot be earlier than entry timestamp."
             return null
         }
         val ep = entryPrice.toDoubleOrNull()
@@ -438,14 +461,14 @@ fun AddTradeScreen(
             }
         }
 
-        // 2. Exact IST Time Tracking
+        // 2. Exact IST Time Tracking (12-Hour AM/PM)
         TerminalCard(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Exact Time Tracking (IST 24h)", style = MaterialTheme.typography.titleMedium, color = tradingColors.gold)
+                Text("Exact Time Tracking (IST · 12h AM/PM)", style = MaterialTheme.typography.titleMedium, color = tradingColors.gold)
                 if (isOvernight) {
                     StatusPill("OVERNIGHT", tradingColors.info, tradingColors.info.copy(alpha = 0.16f))
                 }
@@ -455,15 +478,31 @@ fun AddTradeScreen(
                 OutlinedTextField(
                     value = entryDateIst,
                     onValueChange = { entryDateIst = it },
-                    label = { Text("Entry Date (yyyy-MM-dd)") },
+                    label = { Text("Entry Date") },
                     singleLine = true,
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { showEntryDatePicker = true },
+                            modifier = Modifier.testTag("entry_date_picker_button"),
+                        ) {
+                            Icon(Icons.Filled.CalendarMonth, contentDescription = "Pick entry date", tint = tradingColors.gold)
+                        }
+                    },
                     modifier = Modifier.weight(1f).testTag("entry_date_input"),
                 )
                 OutlinedTextField(
                     value = entryTimeIst,
                     onValueChange = { entryTimeIst = it },
-                    label = { Text("Entry Time (HH:mm:ss)") },
+                    label = { Text("Entry Time (AM/PM)") },
                     singleLine = true,
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { showEntryTimePicker = true },
+                            modifier = Modifier.testTag("entry_time_picker_button"),
+                        ) {
+                            Icon(Icons.Filled.AccessTime, contentDescription = "Pick entry time", tint = tradingColors.gold)
+                        }
+                    },
                     modifier = Modifier.weight(1f).testTag("entry_time_input"),
                 )
             }
@@ -472,15 +511,31 @@ fun AddTradeScreen(
                 OutlinedTextField(
                     value = exitDateIst,
                     onValueChange = { exitDateIst = it },
-                    label = { Text("Exit Date (yyyy-MM-dd)") },
+                    label = { Text("Exit Date") },
                     singleLine = true,
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { showExitDatePicker = true },
+                            modifier = Modifier.testTag("exit_date_picker_button"),
+                        ) {
+                            Icon(Icons.Filled.CalendarMonth, contentDescription = "Pick exit date", tint = tradingColors.gold)
+                        }
+                    },
                     modifier = Modifier.weight(1f).testTag("exit_date_input"),
                 )
                 OutlinedTextField(
                     value = exitTimeIst,
                     onValueChange = { exitTimeIst = it },
-                    label = { Text("Exit Time (HH:mm:ss)") },
+                    label = { Text("Exit Time (AM/PM)") },
                     singleLine = true,
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { showExitTimePicker = true },
+                            modifier = Modifier.testTag("exit_time_picker_button"),
+                        ) {
+                            Icon(Icons.Filled.AccessTime, contentDescription = "Pick exit time", tint = tradingColors.gold)
+                        }
+                    },
                     modifier = Modifier.weight(1f).testTag("exit_time_input"),
                 )
             }
@@ -505,14 +560,14 @@ fun AddTradeScreen(
                     }
                     if (parsedEntry != null) {
                         Column(horizontalAlignment = Alignment.End) {
-                            Text("Entry Day (IST)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Entry Day & Time (IST)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (isOvernight) {
                                     Icon(Icons.Filled.NightsStay, contentDescription = null, tint = tradingColors.info, modifier = Modifier.size(14.dp))
                                     Spacer(Modifier.width(4.dp))
                                 }
                                 Text(
-                                    text = "${IstTimeEngine.weekdayShort(parsedEntry.dayOfWeekMon1)} · Hr ${String.format(Locale.US, "%02d", parsedEntry.hour)}",
+                                    text = "${IstTimeEngine.weekdayShort(parsedEntry.dayOfWeekMon1)} · ${parsedEntry.time12Hour} IST",
                                     style = MaterialTheme.typography.labelMedium,
                                 )
                             }
@@ -520,6 +575,49 @@ fun AddTradeScreen(
                     }
                 }
             }
+        }
+
+        if (showEntryDatePicker) {
+            IstDatePickerDialog(
+                initialDateIst = entryDateIst,
+                onConfirm = { picked ->
+                    entryDateIst = picked
+                    showEntryDatePicker = false
+                },
+                onDismiss = { showEntryDatePicker = false },
+            )
+        }
+        if (showEntryTimePicker) {
+            IstTimePickerDialog(
+                title = "Select Entry Time",
+                initialTimeText = entryTimeIst,
+                onConfirm = { picked ->
+                    entryTimeIst = picked
+                    showEntryTimePicker = false
+                },
+                onDismiss = { showEntryTimePicker = false },
+            )
+        }
+        if (showExitDatePicker) {
+            IstDatePickerDialog(
+                initialDateIst = exitDateIst,
+                onConfirm = { picked ->
+                    exitDateIst = picked
+                    showExitDatePicker = false
+                },
+                onDismiss = { showExitDatePicker = false },
+            )
+        }
+        if (showExitTimePicker) {
+            IstTimePickerDialog(
+                title = "Select Exit Time",
+                initialTimeText = exitTimeIst,
+                onConfirm = { picked ->
+                    exitTimeIst = picked
+                    showExitTimePicker = false
+                },
+                onDismiss = { showExitTimePicker = false },
+            )
         }
 
         // 3. Price Information

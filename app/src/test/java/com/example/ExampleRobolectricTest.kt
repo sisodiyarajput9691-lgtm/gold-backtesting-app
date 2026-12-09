@@ -17,7 +17,5 @@ class ExampleRobolectricTest {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val appName = context.getString(R.string.app_name)
     assertEquals("Gold Backtesting", appName)
-    val dbId = context.getString(R.string.firestore_database_id)
-    assert(dbId.isNotBlank())
   }
 }

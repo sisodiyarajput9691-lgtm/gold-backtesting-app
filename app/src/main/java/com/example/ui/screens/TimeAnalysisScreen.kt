@@ -157,7 +157,7 @@ fun TimeAnalysisScreen(
             Text("Entry Window vs Net P&L (IST)", style = MaterialTheme.typography.titleMedium, color = tradingColors.gold)
             Spacer(Modifier.height(8.dp))
             SignedBarChart(
-                data = entryActiveOrHourly.map { BarDatum(it.label.take(5), it.netPnl, it.totalTrades) },
+                data = entryActiveOrHourly.map { BarDatum(it.shortLabel, it.netPnl, it.totalTrades) },
                 currencyCode = currency,
             )
         }
@@ -167,7 +167,7 @@ fun TimeAnalysisScreen(
             Text("Entry Window vs Win Rate % (IST)", style = MaterialTheme.typography.titleMedium, color = tradingColors.gold)
             Spacer(Modifier.height(8.dp))
             WinRateBarChart(
-                data = entryActiveOrHourly.map { BarDatum(it.label.take(5), it.winRate, it.totalTrades) },
+                data = entryActiveOrHourly.map { BarDatum(it.shortLabel, it.winRate, it.totalTrades) },
             )
         }
 
@@ -178,14 +178,14 @@ fun TimeAnalysisScreen(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 KpiMetricCard(
                     label = "Best Exit Hour",
-                    value = report.mostProfitableExit?.label?.take(5) ?: "—",
+                    value = report.mostProfitableExit?.shortLabel ?: "—",
                     subValue = report.mostProfitableExit?.let { AnalyticsEngine.formatCurrency(it.netPnl, currency, true) },
                     valueColor = tradingColors.profit,
                     modifier = Modifier.weight(1f),
                 )
                 KpiMetricCard(
                     label = "Worst Exit Hour",
-                    value = report.leastProfitableExit?.label?.take(5) ?: "—",
+                    value = report.leastProfitableExit?.shortLabel ?: "—",
                     subValue = report.leastProfitableExit?.let { AnalyticsEngine.formatCurrency(it.netPnl, currency, true) },
                     valueColor = tradingColors.loss,
                     modifier = Modifier.weight(1f),
@@ -193,14 +193,14 @@ fun TimeAnalysisScreen(
                 KpiMetricCard(
                     label = "Avg Exit Time",
                     value = report.averageExitTimeIst.removeSuffix(" IST"),
-                    subValue = "IST 24h",
+                    subValue = "IST (12h)",
                     valueColor = tradingColors.gold,
                     modifier = Modifier.weight(1f),
                 )
             }
             Spacer(Modifier.height(12.dp))
             SignedBarChart(
-                data = report.exitHourlyBuckets.map { BarDatum(it.label.take(2), it.netPnl, it.totalTrades) },
+                data = report.exitHourlyBuckets.map { BarDatum(it.shortLabel, it.netPnl, it.totalTrades) },
                 currencyCode = currency,
                 height = 150.dp,
             )
@@ -282,7 +282,7 @@ fun TimeAnalysisScreen(
             ) {
                 // Header
                 Row(modifier = Modifier.padding(vertical = 6.dp)) {
-                    TableCell("Interval (IST)", 110.dp, isHeader = true)
+                    TableCell("Interval (IST)", 160.dp, isHeader = true)
                     TableCell("Total", 48.dp, isHeader = true)
                     TableCell("Wins", 48.dp, isHeader = true)
                     TableCell("Loss", 48.dp, isHeader = true)
@@ -299,7 +299,7 @@ fun TimeAnalysisScreen(
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
                     Row(modifier = Modifier.padding(vertical = 6.dp)) {
-                        TableCell(b.label, 110.dp)
+                        TableCell(b.label, 160.dp)
                         TableCell("${b.totalTrades}", 48.dp)
                         TableCell("${b.wins}", 48.dp, color = if (b.wins > 0) tradingColors.profit else MaterialTheme.colorScheme.onSurfaceVariant)
                         TableCell("${b.losses}", 48.dp, color = if (b.losses > 0) tradingColors.loss else MaterialTheme.colorScheme.onSurfaceVariant)

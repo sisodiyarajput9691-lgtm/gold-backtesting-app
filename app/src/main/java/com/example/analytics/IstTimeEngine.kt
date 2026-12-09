@@ -26,12 +26,17 @@ object IstTimeEngine {
         val second: Int,      // 0..59
         val dayOfWeekMon1: Int, // 1=Mon .. 7=Sun
         val dateString: String, // yyyy-MM-dd
-        val timeString: String, // HH:mm:ss
+        val timeString: String, // HH:mm:ss (canonical storage format)
         val epochMillis: Long,
     ) {
         val minuteOfDay: Int get() = hour * 60 + minute
         val yearMonth: String get() = String.format(Locale.US, "%04d-%02d", year, month)
+        val time12Hour: String get() = formatTime12Hour(hour, minute)
+        val time12HourWithSeconds: String get() = formatTime12Hour(hour, minute, second, includeSeconds = true)
     }
+
+    private val twelveHourRegex = Regex("^(\\d{1,2}):(\\d{1,2})(?::(\\d{1,2}))?\\s*([AaPp][Mm])$")
+    private val twentyFourHourRegex = Regex("^(\\d{1,2}):(\\d{1,2})(?::(\\d{1,2}))?$")
 
     fun nowEpochMillis(): Long = System.currentTimeMillis()
 
@@ -63,12 +68,116 @@ object IstTimeEngine {
     }
 
     /**
-     * Parses an IST date ("yyyy-MM-dd") and 24-hour time ("HH:mm" or "HH:mm:ss")
+     * Parses either 12-hour AM/PM ("09:05 AM", "12:00 PM", "02:45:30 PM")
+     * or 24-hour ("09:05", "14:30:00") time strings into (hour24, minute, second).
+     */
+    fun parseTimeToHms(raw: String): Triple<Int, Int, Int>? {
+        val trimmed = raw.trim()
+        val match12 = twelveHourRegex.matchEntire(trimmed)
+        if (match12 != null) {
+            val h12 = match12.groupValues[1].toIntOrNull() ?: return null
+            val m = match12.groupValues[2].toIntOrNull() ?: return null
+            val s = match12.groupValues[3].takeIf { it.isNotEmpty() }?.toIntOrNull() ?: 0
+            val period = match12.groupValues[4].uppercase(Locale.US)
+            if (h12 !in 1..12 || m !in 0..59 || s !in 0..59) return null
+            val h24 = when {
+                period == "AM" && h12 == 12 -> 0
+                period == "AM" -> h12
+                period == "PM" && h12 == 12 -> 12
+                else -> h12 + 12
+            }
+            return Triple(h24, m, s)
+        }
+
+        val match24 = twentyFourHourRegex.matchEntire(trimmed)
+        if (match24 != null) {
+            val h24 = match24.groupValues[1].toIntOrNull() ?: return null
+            val m = match24.groupValues[2].toIntOrNull() ?: return null
+            val s = match24.groupValues[3].takeIf { it.isNotEmpty() }?.toIntOrNull() ?: 0
+            if (h24 !in 0..23 || m !in 0..59 || s !in 0..59) return null
+            return Triple(h24, m, s)
+        }
+        return null
+    }
+
+    fun parseTimeToHourMinute(raw: String): Pair<Int, Int>? {
+        val hms = parseTimeToHms(raw) ?: return null
+        return hms.first to hms.second
+    }
+
+    /**
+     * Formats hour24 (0..23), minute (0..59), and optional second into 12-hour AM/PM format
+     * (e.g., "12:00 AM", "09:05 AM", "12:00 PM", "02:45 PM", "11:59 PM").
+     */
+    fun formatTime12Hour(
+        hour24: Int,
+        minute: Int,
+        second: Int = 0,
+        includeSeconds: Boolean = false,
+    ): String {
+        val h24 = ((hour24 % 24) + 24) % 24
+        val min = ((minute % 60) + 60) % 60
+        val sec = ((second % 60) + 60) % 60
+        val period = if (h24 < 12) "AM" else "PM"
+        val h12 = when {
+            h24 == 0 -> 12
+            h24 > 12 -> h24 - 12
+            else -> h24
+        }
+        return if (includeSeconds) {
+            String.format(Locale.US, "%02d:%02d:%02d %s", h12, min, sec, period)
+        } else {
+            String.format(Locale.US, "%02d:%02d %s", h12, min, period)
+        }
+    }
+
+    /**
+     * Compact 12-hour label for chart axes (e.g., "12 AM", "09 AM", "12 PM", "02 PM").
+     */
+    fun formatCompactHour12(hour24: Int): String {
+        val h24 = ((hour24 % 24) + 24) % 24
+        val period = if (h24 < 12) "AM" else "PM"
+        val h12 = when {
+            h24 == 0 -> 12
+            h24 > 12 -> h24 - 12
+            else -> h24
+        }
+        return String.format(Locale.US, "%02d %s", h12, period)
+    }
+
+    /**
+     * Formats an epoch timestamp directly into IST 12-hour AM/PM format.
+     */
+    fun formatEpochTime12Hour(epochMillis: Long, includeSeconds: Boolean = false): String {
+        val comp = fromEpochMillis(epochMillis)
+        return formatTime12Hour(comp.hour, comp.minute, comp.second, includeSeconds)
+    }
+
+    /**
+     * Formats any stored time string (24-hour canonical or 12-hour AM/PM) into consistent
+     * 12-hour AM/PM display format (e.g., "14:30:00" -> "02:30 PM", "00:00:00" -> "12:00 AM").
+     */
+    fun formatStoredTime12Hour(
+        rawTime: String,
+        fallbackEpochMillis: Long? = null,
+        includeSeconds: Boolean = false,
+    ): String {
+        val parsed = parseTimeToHms(rawTime)
+        if (parsed != null) {
+            return formatTime12Hour(parsed.first, parsed.second, parsed.third, includeSeconds)
+        }
+        if (fallbackEpochMillis != null && fallbackEpochMillis > 0L) {
+            return formatEpochTime12Hour(fallbackEpochMillis, includeSeconds)
+        }
+        return rawTime
+    }
+
+    /**
+     * Parses an IST date ("yyyy-MM-dd") and time (12-hour AM/PM or 24-hour "HH:mm[:ss]")
      * explicitly in Asia/Kolkata timezone. Returns null if invalid.
      */
     fun parseIstDateTime(dateStr: String, timeStr: String): IstComponents? {
         val cleanDate = dateStr.trim()
-        val cleanTime = timeStr.trim()
         val dateParts = cleanDate.split("-")
         if (dateParts.size != 3) return null
         val year = dateParts[0].toIntOrNull() ?: return null
@@ -76,12 +185,7 @@ object IstTimeEngine {
         val day = dateParts[2].toIntOrNull() ?: return null
         if (year !in 1970..2100 || month !in 1..12 || day !in 1..31) return null
 
-        val timeParts = cleanTime.split(":")
-        if (timeParts.size !in 2..3) return null
-        val hour = timeParts[0].toIntOrNull() ?: return null
-        val minute = timeParts[1].toIntOrNull() ?: return null
-        val second = if (timeParts.size == 3) timeParts[2].toIntOrNull() ?: return null else 0
-        if (hour !in 0..23 || minute !in 0..59 || second !in 0..59) return null
+        val (hour, minute, second) = parseTimeToHms(timeStr) ?: return null
 
         val cal = Calendar.getInstance(IST_TIME_ZONE, Locale.US)
         cal.isLenient = false
@@ -121,16 +225,11 @@ object IstTimeEngine {
     }
 
     /**
-     * Normalizes 24-hour time strings ("9:5" -> "09:05:00", "14:30" -> "14:30:00").
+     * Normalizes 12-hour AM/PM or 24-hour time strings into canonical storage "HH:mm:ss"
+     * ("09:05 AM" -> "09:05:00", "02:45 PM" -> "14:45:00", "12:00 AM" -> "00:00:00").
      */
     fun normalizeTimeString(raw: String): String? {
-        val trimmed = raw.trim()
-        val parts = trimmed.split(":")
-        if (parts.size !in 2..3) return null
-        val h = parts[0].toIntOrNull() ?: return null
-        val m = parts[1].toIntOrNull() ?: return null
-        val s = if (parts.size == 3) parts[2].toIntOrNull() ?: return null else 0
-        if (h !in 0..23 || m !in 0..59 || s !in 0..59) return null
+        val (h, m, s) = parseTimeToHms(raw) ?: return null
         return String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
     }
 
@@ -159,20 +258,71 @@ object IstTimeEngine {
         }.trim()
     }
 
+    /**
+     * Formats minute-of-day (0..1439) in 12-hour AM/PM format (e.g., "12:00 AM", "09:05 AM", "02:45 PM").
+     */
     fun formatMinuteOfDay(minuteOfDay: Long): String {
         val clamped = ((minuteOfDay % 1440L) + 1440L) % 1440L
-        val h = clamped / 60L
-        val m = clamped % 60L
-        return String.format(Locale.US, "%02d:%02d", h, m)
+        val h = (clamped / 60L).toInt()
+        val m = (clamped % 60L).toInt()
+        return formatTime12Hour(h, m)
     }
 
-    fun parseMinuteOfDay(hhmm: String): Long? {
-        val parts = hhmm.trim().split(":")
-        if (parts.size != 2) return null
-        val h = parts[0].toLongOrNull() ?: return null
-        val m = parts[1].toLongOrNull() ?: return null
-        if (h !in 0..23 || m !in 0..59) return null
+    /**
+     * Compact 12-hour label for chart axes: whole-hour buckets show "01 PM", sub-hour buckets show "01:30 PM".
+     */
+    fun formatMinuteOfDayShort(minuteOfDay: Long, preferCompactHour: Boolean = false): String {
+        val clamped = ((minuteOfDay % 1440L) + 1440L) % 1440L
+        val h = (clamped / 60L).toInt()
+        val m = (clamped % 60L).toInt()
+        return if (preferCompactHour && m == 0) {
+            formatCompactHour12(h)
+        } else {
+            formatTime12Hour(h, m)
+        }
+    }
+
+    /**
+     * Parses a 12-hour AM/PM ("05:30 PM", "12:00 AM") or 24-hour ("17:30", "00:00") time string
+     * into minute-of-day (0..1439).
+     */
+    fun parseMinuteOfDay(timeStr: String): Long? {
+        val (h, m, _) = parseTimeToHms(timeStr) ?: return null
         return h * 60L + m
+    }
+
+    /**
+     * Converts a UTC midnight epoch (as returned by Material 3 DatePicker) into an IST yyyy-MM-dd date string.
+     */
+    fun utcMidnightMillisToDateString(utcMillis: Long): String {
+        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"), Locale.US)
+        cal.timeInMillis = utcMillis
+        val year = cal.get(Calendar.YEAR)
+        val month = cal.get(Calendar.MONTH) + 1
+        val day = cal.get(Calendar.DAY_OF_MONTH)
+        return String.format(Locale.US, "%04d-%02d-%02d", year, month, day)
+    }
+
+    /**
+     * Converts a yyyy-MM-dd date string into UTC midnight epoch millis for initializing Material 3 DatePicker.
+     */
+    fun dateStringToUtcMidnightMillis(dateStr: String): Long? {
+        val parts = dateStr.trim().split("-")
+        if (parts.size != 3) return null
+        val year = parts[0].toIntOrNull() ?: return null
+        val month = parts[1].toIntOrNull() ?: return null
+        val day = parts[2].toIntOrNull() ?: return null
+        if (year !in 1970..2100 || month !in 1..12 || day !in 1..31) return null
+        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"), Locale.US)
+        cal.isLenient = false
+        return try {
+            cal.clear()
+            cal.set(year, month - 1, day, 0, 0, 0)
+            cal.set(Calendar.MILLISECOND, 0)
+            cal.timeInMillis
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun isMinuteInWindow(minuteOfDay: Int, startMinute: Long, endMinute: Long): Boolean {

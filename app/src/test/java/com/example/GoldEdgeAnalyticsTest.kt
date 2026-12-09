@@ -157,9 +157,10 @@ class GoldEdgeAnalyticsTest {
         val breakStreaks = AnalyticsEngine.computeStreakAnalysis(trades, BreakevenMode.BREAK_STREAK)
         assertEquals(1, breakStreaks.longestWinningStreak)
 
-        // Hourly entry analysis: Hour 13 has T1(+300), T2(0), T6(+350) => net +650
+        // Hourly entry analysis: Hour 13 (01:00 PM – 01:59 PM) has T1(+300), T2(0), T6(+350) => net +650
         val hr13 = snap.timeAnalysis.entryBuckets[13]
-        assertEquals("13:00–13:59", hr13.label)
+        assertEquals("01:00 PM – 01:59 PM", hr13.label)
+        assertEquals("01 PM", hr13.shortLabel)
         assertEquals(3, hr13.totalTrades)
         assertEquals(650.0, hr13.netPnl, 0.01)
         assertEquals(hr13.label, snap.timeAnalysis.mostProfitableEntry?.label)
@@ -237,5 +238,73 @@ class GoldEdgeAnalyticsTest {
         assertEquals(1, restored.strategies.size)
         assertNotNull(restored.settings)
         assertFalse(restored.trades.first().overnightTrade)
+    }
+
+    @Test
+    fun `12-hour AM PM formatting and parsing handles midnight, noon, and IST timestamps accurately`() {
+        // Required prompt format examples + midnight/noon boundaries
+        assertEquals("12:00 AM", IstTimeEngine.formatTime12Hour(0, 0))
+        assertEquals("12:30 AM", IstTimeEngine.formatTime12Hour(0, 30))
+        assertEquals("09:05 AM", IstTimeEngine.formatTime12Hour(9, 5))
+        assertEquals("11:30 AM", IstTimeEngine.formatTime12Hour(11, 30))
+        assertEquals("12:00 PM", IstTimeEngine.formatTime12Hour(12, 0))
+        assertEquals("02:45 PM", IstTimeEngine.formatTime12Hour(14, 45))
+        assertEquals("06:15 PM", IstTimeEngine.formatTime12Hour(18, 15))
+        assertEquals("11:59 PM", IstTimeEngine.formatTime12Hour(23, 59))
+
+        // Stored canonical 24h strings format cleanly to 12-hour AM/PM
+        assertEquals("12:00 AM", IstTimeEngine.formatStoredTime12Hour("00:00:00"))
+        assertEquals("09:05 AM", IstTimeEngine.formatStoredTime12Hour("09:05:00"))
+        assertEquals("12:00 PM", IstTimeEngine.formatStoredTime12Hour("12:00:00"))
+        assertEquals("02:45 PM", IstTimeEngine.formatStoredTime12Hour("14:45:00"))
+        assertEquals("11:59 PM", IstTimeEngine.formatStoredTime12Hour("23:59:00"))
+
+        // Compact hour labels for charts
+        assertEquals("12 AM", IstTimeEngine.formatCompactHour12(0))
+        assertEquals("12 PM", IstTimeEngine.formatCompactHour12(12))
+        assertEquals("02 PM", IstTimeEngine.formatCompactHour12(14))
+
+        // Parsing 12-hour AM/PM strings in IST produces identical epochMillis to canonical 24-hour strings
+        val midnight12 = IstTimeEngine.parseIstDateTime("2026-11-05", "12:00 AM")
+        val midnight24 = IstTimeEngine.parseIstDateTime("2026-11-05", "00:00:00")
+        assertNotNull(midnight12)
+        assertNotNull(midnight24)
+        assertEquals(midnight24!!.epochMillis, midnight12!!.epochMillis)
+        assertEquals("00:00:00", midnight12.timeString)
+        assertEquals("12:00 AM", midnight12.time12Hour)
+
+        val noon12 = IstTimeEngine.parseIstDateTime("2026-11-05", "12:00 PM")
+        val noon24 = IstTimeEngine.parseIstDateTime("2026-11-05", "12:00:00")
+        assertNotNull(noon12)
+        assertNotNull(noon24)
+        assertEquals(noon24!!.epochMillis, noon12!!.epochMillis)
+        assertEquals("12:00:00", noon12.timeString)
+        assertEquals("12:00 PM", noon12.time12Hour)
+
+        val afternoon12 = IstTimeEngine.parseIstDateTime("2026-11-05", "02:45 PM")
+        assertNotNull(afternoon12)
+        assertEquals(14, afternoon12!!.hour)
+        assertEquals(45, afternoon12.minute)
+        assertEquals("14:45:00", afternoon12.timeString)
+        assertEquals("02:45 PM", afternoon12.time12Hour)
+
+        // Minute-of-day round trip for Settings session boundaries
+        assertEquals("05:30 PM", IstTimeEngine.formatMinuteOfDay(17 * 60L + 30L))
+        assertEquals(17 * 60L + 30L, IstTimeEngine.parseMinuteOfDay("05:30 PM"))
+        assertEquals(0L, IstTimeEngine.parseMinuteOfDay("12:00 AM"))
+        assertEquals(12 * 60L, IstTimeEngine.parseMinuteOfDay("12:00 PM"))
+        assertEquals(17 * 60L + 30L, IstTimeEngine.parseMinuteOfDay("17:30"))
+
+        // Session windows & exit hourly buckets use 12-hour AM/PM
+        val settings = UserSettings()
+        val sampleTrades = listOf(
+            makeTrade("T12H", TradeStatus.WIN, "2026-11-05", "02:45 PM", "2026-11-05", "06:15 PM", 200.0, 2.0)
+        )
+        val snap = AnalyticsEngine.computeFullAnalytics(sampleTrades, settings)
+        assertEquals("06:15 PM IST", snap.timeAnalysis.averageExitTimeIst)
+        assertEquals("06:00 PM – 06:59 PM", snap.timeAnalysis.exitHourlyBuckets[18].label)
+        assertEquals("06 PM", snap.timeAnalysis.exitHourlyBuckets[18].shortLabel)
+        val nySession = snap.sessionAnalysis.sessions.first { it.sessionCode == "NEW_YORK" }
+        assertEquals("05:30 PM – 03:00 AM IST", nySession.windowIstLabel)
     }
 }

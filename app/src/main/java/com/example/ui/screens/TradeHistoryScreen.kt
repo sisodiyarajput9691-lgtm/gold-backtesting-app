@@ -289,8 +289,10 @@ fun TradeHistoryScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     DetailKV("Strategy", "${t.strategyName} (${t.setupName.ifBlank { "—" }})")
                     DetailKV("Direction / Session", "${t.direction} · ${t.sessionName}")
-                    DetailKV("Entry (IST)", "${t.entryDateIst} ${t.entryTimeIst}")
-                    DetailKV("Exit (IST)", "${t.exitDateIst} ${t.exitTimeIst}")
+                    val entry12h = IstTimeEngine.formatStoredTime12Hour(t.entryTimeIst, t.entryEpochMillis)
+                    val exit12h = IstTimeEngine.formatStoredTime12Hour(t.exitTimeIst, t.exitEpochMillis)
+                    DetailKV("Entry (IST)", "${t.entryDateIst} $entry12h")
+                    DetailKV("Exit (IST)", "${t.exitDateIst} $exit12h")
                     DetailKV("Holding Duration", IstTimeEngine.formatDuration(t.holdingDurationSeconds) + if (t.overnightTrade) " (Overnight)" else "")
                     DetailKV("Entry / Exit Price", "${t.entryPrice} → ${t.exitPrice}")
                     DetailKV("SL / TP", "${t.stopLoss ?: "—"} / ${t.takeProfit ?: "—"}")
@@ -334,7 +336,8 @@ fun TradeHistoryScreen(
             onDismissRequest = { tradePendingDelete = null },
             title = { Text("Delete Trade ${t.tradeCode}?") },
             text = {
-                Text("This permanently removes ${t.tradeCode} (${t.entryDateIst} ${t.entryTimeIst} IST, ${AnalyticsEngine.formatCurrency(t.actualPnl, currency, true)}) and immediately updates all analytics.")
+                val entry12h = IstTimeEngine.formatStoredTime12Hour(t.entryTimeIst, t.entryEpochMillis)
+                Text("This permanently removes ${t.tradeCode} (${t.entryDateIst} $entry12h IST, ${AnalyticsEngine.formatCurrency(t.actualPnl, currency, true)}) and immediately updates all analytics.")
             },
             confirmButton = {
                 Button(
@@ -435,8 +438,10 @@ private fun TradeLedgerCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column {
+                    val entry12h = IstTimeEngine.formatStoredTime12Hour(trade.entryTimeIst, trade.entryEpochMillis)
+                    val exit12h = IstTimeEngine.formatStoredTime12Hour(trade.exitTimeIst, trade.exitEpochMillis)
                     Text(
-                        text = "${trade.entryDateIst}  ${trade.entryTimeIst} → ${trade.exitTimeIst} IST",
+                        text = "${trade.entryDateIst}  $entry12h → $exit12h IST",
                         style = MaterialTheme.typography.labelMedium,
                     )
                     Text(

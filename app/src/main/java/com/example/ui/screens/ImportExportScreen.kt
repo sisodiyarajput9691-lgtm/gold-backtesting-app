@@ -151,7 +151,7 @@ fun ImportExportScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         SectionHeader(
-            title = "Import / Export & Cloud Backup",
+            title = "Import / Export & Local Backup",
             subtitle = "IST-validated CSV/Excel trade exchange & complete database backup/restore",
         )
 

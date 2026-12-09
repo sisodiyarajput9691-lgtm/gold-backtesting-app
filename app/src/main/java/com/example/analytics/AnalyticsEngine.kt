@@ -75,7 +75,8 @@ object AnalyticsEngine {
 
     data class TimeBucketStats(
         val bucketIndex: Int,
-        val label: String, // e.g., "09:00–09:59" or "09:00–09:29"
+        val label: String,      // e.g., "09:00 AM – 09:59 AM" or "09:00 AM – 09:29 AM"
+        val shortLabel: String, // e.g., "09 AM" or "09:30 AM" for chart axes & compact cards
         val totalTrades: Int,
         val wins: Int,
         val losses: Int,
@@ -531,8 +532,12 @@ object AnalyticsEngine {
         val entryBuckets = (0 until totalBuckets).map { idx ->
             val startMin = idx * interval
             val endMin = ((idx + 1) * interval - 1).coerceAtMost(1439)
-            val label = "${IstTimeEngine.formatMinuteOfDay(startMin.toLong())}–${IstTimeEngine.formatMinuteOfDay(endMin.toLong())}"
-            buildBucketStats(idx, label, entryGrouped[idx].orEmpty(), denomMode)
+            val label = "${IstTimeEngine.formatMinuteOfDay(startMin.toLong())} – ${IstTimeEngine.formatMinuteOfDay(endMin.toLong())}"
+            val shortLabel = IstTimeEngine.formatMinuteOfDayShort(
+                minuteOfDay = startMin.toLong(),
+                preferCompactHour = interval >= 60,
+            )
+            buildBucketStats(idx, label, shortLabel, entryGrouped[idx].orEmpty(), denomMode)
         }
 
         val exitGrouped = chronological.groupBy { trade ->
@@ -540,8 +545,11 @@ object AnalyticsEngine {
         }
 
         val exitHourlyBuckets = (0..23).map { hour ->
-            val label = String.format(Locale.US, "%02d:00–%02d:59", hour, hour)
-            buildBucketStats(hour, label, exitGrouped[hour].orEmpty(), denomMode)
+            val startMin = hour * 60L
+            val endMin = startMin + 59L
+            val label = "${IstTimeEngine.formatMinuteOfDay(startMin)} – ${IstTimeEngine.formatMinuteOfDay(endMin)}"
+            val shortLabel = IstTimeEngine.formatCompactHour12(hour)
+            buildBucketStats(hour, label, shortLabel, exitGrouped[hour].orEmpty(), denomMode)
         }
 
         val activeEntry = entryBuckets.filter { it.totalTrades > 0 }
@@ -577,6 +585,7 @@ object AnalyticsEngine {
     private fun buildBucketStats(
         idx: Int,
         label: String,
+        shortLabel: String,
         bucketTrades: List<Trade>,
         denomMode: WinRateDenominatorMode,
     ): TimeBucketStats {
@@ -592,6 +601,7 @@ object AnalyticsEngine {
         return TimeBucketStats(
             bucketIndex = idx,
             label = label,
+            shortLabel = shortLabel,
             totalTrades = total,
             wins = wins,
             losses = losses,
@@ -687,22 +697,22 @@ object AnalyticsEngine {
             Triple(
                 SessionKey.ASIA.code,
                 "Asian Session",
-                "${IstTimeEngine.formatMinuteOfDay(settings.asiaStartMinute)}–${IstTimeEngine.formatMinuteOfDay(settings.asiaEndMinute)} IST",
+                "${IstTimeEngine.formatMinuteOfDay(settings.asiaStartMinute)} – ${IstTimeEngine.formatMinuteOfDay(settings.asiaEndMinute)} IST",
             ),
             Triple(
                 SessionKey.LONDON.code,
                 "London Session",
-                "${IstTimeEngine.formatMinuteOfDay(settings.londonStartMinute)}–${IstTimeEngine.formatMinuteOfDay(settings.londonEndMinute)} IST",
+                "${IstTimeEngine.formatMinuteOfDay(settings.londonStartMinute)} – ${IstTimeEngine.formatMinuteOfDay(settings.londonEndMinute)} IST",
             ),
             Triple(
                 SessionKey.NEW_YORK.code,
                 "New York Session",
-                "${IstTimeEngine.formatMinuteOfDay(settings.newYorkStartMinute)}–${IstTimeEngine.formatMinuteOfDay(settings.newYorkEndMinute)} IST",
+                "${IstTimeEngine.formatMinuteOfDay(settings.newYorkStartMinute)} – ${IstTimeEngine.formatMinuteOfDay(settings.newYorkEndMinute)} IST",
             ),
             Triple(
                 SessionKey.CUSTOM.code,
                 settings.customSessionName.ifBlank { "Custom Session" },
-                "${IstTimeEngine.formatMinuteOfDay(settings.customStartMinute)}–${IstTimeEngine.formatMinuteOfDay(settings.customEndMinute)} IST",
+                "${IstTimeEngine.formatMinuteOfDay(settings.customStartMinute)} – ${IstTimeEngine.formatMinuteOfDay(settings.customEndMinute)} IST",
             ),
         )
 

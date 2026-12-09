@@ -60,10 +60,8 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -72,12 +70,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -85,8 +81,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
 import com.example.data.GoldEdgeRepository
-import com.example.ui.auth.AuthScreen
-import com.example.ui.auth.performSignOut
+import com.example.data.local.GoldEdgeDatabase
 import com.example.ui.screens.AddTradeScreen
 import com.example.ui.screens.AnalyticsScreen
 import com.example.ui.screens.DashboardScreen
@@ -105,62 +100,26 @@ import com.example.ui.theme.GoldEdgeTheme
 import com.example.ui.theme.LocalTradingColors
 import com.example.viewmodel.GoldEdgeDestination
 import com.example.viewmodel.GoldEdgeViewModel
-import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.launch
 
 @Composable
 fun GoldEdgeRoot() {
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
-        }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
-    }
-
-    val user = currentUser
-    if (user == null) {
-        GoldEdgeTheme(darkTheme = true) {
-            AuthScreen(
-                onAuthSuccess = { currentUser = Firebase.auth.currentUser },
-            )
-        }
-    } else {
-        key(user.uid) {
-            AuthenticatedGoldEdgeShell(
-                currentUserId = user.uid,
-                userEmail = user.email,
-            )
-        }
-    }
+    GoldEdgeShell()
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AuthenticatedGoldEdgeShell(
-    currentUserId: String,
-    userEmail: String?,
-) {
-    val context = LocalContext.current
+private fun GoldEdgeShell() {
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
 
-    // Keyed ViewModel resolved with named Firestore database ID (NEVER parameterless getInstance)
     val vm: GoldEdgeViewModel = viewModel(
-        key = currentUserId,
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY]) {
                     "APPLICATION_KEY missing from CreationExtras"
                 }
-                val databaseId = app.getString(R.string.firestore_database_id)
-                val db = FirebaseFirestore.getInstance(databaseId)
-                GoldEdgeViewModel(GoldEdgeRepository(db), currentUserId)
+                val database = GoldEdgeDatabase.getInstance(app)
+                GoldEdgeViewModel(GoldEdgeRepository(database))
             }
         },
     )
@@ -323,13 +282,9 @@ private fun AuthenticatedGoldEdgeShell(
 
                     GoldEdgeDestination.SETTINGS -> SettingsScreen(
                         bundle = bundle,
-                        userEmail = userEmail,
                         onSaveSettings = { vm.saveSettings(it) },
                         onToggleDemoMode = vm::setDemoMode,
                         onOpenBackupRestore = { navigateTo(GoldEdgeDestination.IMPORT_EXPORT) },
-                        onSignOut = {
-                            performSignOut(credentialManager, scope)
-                        },
                     )
                 }
             }

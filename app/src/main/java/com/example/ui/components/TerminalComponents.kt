@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FilterAltOff
 import androidx.compose.material.icons.filled.Info
@@ -25,8 +26,11 @@ import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -37,6 +41,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +57,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.analytics.AnalyticsEngine
+import com.example.analytics.IstTimeEngine
 import com.example.model.DateRangeFilter
 import com.example.model.TradeDirection
 import com.example.ui.theme.LocalTradingColors
@@ -378,13 +386,15 @@ fun GlobalFilterBar(
     if (showCustomDateDialog) {
         var startInput by remember { mutableStateOf(filter.customStartDateIst.ifBlank { "2026-01-01" }) }
         var endInput by remember { mutableStateOf(filter.customEndDateIst.ifBlank { "2026-12-31" }) }
+        var showStartDatePicker by remember { mutableStateOf(false) }
+        var showEndDatePicker by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { showCustomDateDialog = false },
             title = { Text("Custom IST Date Range") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Enter dates in yyyy-MM-dd format (Asia/Kolkata).",
+                        "Enter dates in yyyy-MM-dd format (Asia/Kolkata) or tap the calendar icon.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                     OutlinedTextField(
@@ -392,6 +402,11 @@ fun GlobalFilterBar(
                         onValueChange = { startInput = it },
                         label = { Text("Start Date (IST)") },
                         singleLine = true,
+                        trailingIcon = {
+                            IconButton(onClick = { showStartDatePicker = true }) {
+                                Icon(Icons.Filled.CalendarMonth, contentDescription = "Pick start date")
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
@@ -399,6 +414,11 @@ fun GlobalFilterBar(
                         onValueChange = { endInput = it },
                         label = { Text("End Date (IST)") },
                         singleLine = true,
+                        trailingIcon = {
+                            IconButton(onClick = { showEndDatePicker = true }) {
+                                Icon(Icons.Filled.CalendarMonth, contentDescription = "Pick end date")
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -413,6 +433,26 @@ fun GlobalFilterBar(
                 TextButton(onClick = { showCustomDateDialog = false }) { Text("Cancel") }
             },
         )
+        if (showStartDatePicker) {
+            IstDatePickerDialog(
+                initialDateIst = startInput,
+                onConfirm = { picked ->
+                    startInput = picked
+                    showStartDatePicker = false
+                },
+                onDismiss = { showStartDatePicker = false },
+            )
+        }
+        if (showEndDatePicker) {
+            IstDatePickerDialog(
+                initialDateIst = endInput,
+                onConfirm = { picked ->
+                    endInput = picked
+                    showEndDatePicker = false
+                },
+                onDismiss = { showEndDatePicker = false },
+            )
+        }
     }
 }
 
@@ -534,5 +574,111 @@ fun ErrorBanner(
                 }
             }
         }
+    }
+}
+
+/**
+ * Material 3 12-hour AM/PM Time Picker Dialog locked to 12-hour mode (is24Hour = false)
+ * for all IST time inputs across Gold Edge.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun IstTimePickerDialog(
+    title: String,
+    initialTimeText: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val (initHour, initMinute) = remember(initialTimeText) {
+        IstTimeEngine.parseTimeToHourMinute(initialTimeText) ?: (13 to 0)
+    }
+    val timePickerState = rememberTimePickerState(
+        initialHour = initHour,
+        initialMinute = initMinute,
+        is24Hour = false,
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = "Asia/Kolkata (IST · 12-hour AM/PM)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        text = {
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                TimePicker(state = timePickerState)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val formatted = IstTimeEngine.formatTime12Hour(
+                        hour24 = timePickerState.hour,
+                        minute = timePickerState.minute,
+                    )
+                    onConfirm(formatted)
+                },
+                modifier = Modifier.testTag("time_picker_confirm_button"),
+            ) {
+                Text("Select")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+/**
+ * Material 3 Date Picker Dialog returning yyyy-MM-dd formatted IST calendar dates.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun IstDatePickerDialog(
+    initialDateIst: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val initialUtcMillis = remember(initialDateIst) {
+        IstTimeEngine.dateStringToUtcMidnightMillis(initialDateIst)
+            ?: IstTimeEngine.dateStringToUtcMidnightMillis(IstTimeEngine.nowIst().dateString)
+    }
+    val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialUtcMillis)
+
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            Button(
+                onClick = {
+                    val selected = datePickerState.selectedDateMillis
+                    if (selected != null) {
+                        onConfirm(IstTimeEngine.utcMidnightMillisToDateString(selected))
+                    } else {
+                        onDismiss()
+                    }
+                },
+                modifier = Modifier.testTag("date_picker_confirm_button"),
+            ) {
+                Text("Select")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    ) {
+        DatePicker(state = datePickerState)
     }
 }

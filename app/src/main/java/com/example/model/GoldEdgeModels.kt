@@ -1,11 +1,5 @@
 package com.example.model
 
-import androidx.annotation.Keep
-import com.google.firebase.Timestamp
-import com.google.firebase.firestore.DocumentId
-import com.google.firebase.firestore.FieldValue
-import com.google.firebase.firestore.IgnoreExtraProperties
-
 enum class TradeDirection(val label: String) {
     BUY("BUY"),
     SELL("SELL");
@@ -94,11 +88,8 @@ enum class DateRangeFilter(val label: String) {
     CUSTOM("Custom"),
 }
 
-@Keep
-@IgnoreExtraProperties
 data class Trade(
-    @DocumentId val id: String = "",
-    val userId: String = "",
+    val id: String = "",
     val tradeCode: String = "",
     val instrument: String = "XAUUSD",
     val strategyId: String = "",
@@ -134,141 +125,27 @@ data class Trade(
     val ruleFollowed: Boolean = true,
     val screenshotUri: String? = null,
     val tags: List<String> = emptyList(),
-    val createdAt: Timestamp? = null,
-    val updatedAt: Timestamp? = null,
+    val createdAtMillis: Long = 0L,
+    val updatedAtMillis: Long = 0L,
 ) {
     fun directionEnum(): TradeDirection = TradeDirection.fromString(direction)
     fun statusEnum(): TradeStatus = TradeStatus.fromString(status)
-
-    fun toCreateMap(uid: String): Map<String, Any> {
-        val raw = mutableMapOf<String, Any?>(
-            "userId" to uid,
-            "tradeCode" to tradeCode.trim().take(40).ifBlank { "GE-0001" },
-            "instrument" to instrument.trim().take(20).ifBlank { "XAUUSD" },
-            "strategyId" to strategyId.trim().take(128),
-            "strategyName" to strategyName.trim().take(80).ifBlank { "Default Gold Strategy" },
-            "setupName" to setupName.trim().take(100),
-            "direction" to directionEnum().name,
-            "status" to statusEnum().name,
-            "entryEpochMillis" to entryEpochMillis.coerceAtLeast(0L),
-            "exitEpochMillis" to exitEpochMillis.coerceAtLeast(entryEpochMillis.coerceAtLeast(0L)),
-            "entryDateIst" to entryDateIst,
-            "entryTimeIst" to entryTimeIst,
-            "exitDateIst" to exitDateIst,
-            "exitTimeIst" to exitTimeIst,
-            "holdingDurationSeconds" to holdingDurationSeconds.coerceAtLeast(0L),
-            "overnightTrade" to overnightTrade,
-            "entryPrice" to entryPrice.coerceAtLeast(0.0),
-            "exitPrice" to exitPrice.coerceAtLeast(0.0),
-            "stopLoss" to stopLoss?.coerceAtLeast(0.0),
-            "takeProfit" to takeProfit?.coerceAtLeast(0.0),
-            "mfe" to mfe,
-            "mae" to mae,
-            "riskAmount" to riskAmount.coerceAtLeast(0.0),
-            "riskPercent" to riskPercent.coerceIn(0.0, 100.0),
-            "rewardAmount" to rewardAmount.coerceAtLeast(0.0),
-            "actualPnl" to actualPnl,
-            "rMultiple" to rMultiple,
-            "plannedRR" to plannedRR.coerceAtLeast(0.0),
-            "realizedRR" to realizedRR,
-            "sessionName" to sessionName.trim().take(40).ifBlank { SessionKey.CUSTOM.code },
-            "entryReason" to entryReason.trim().take(500),
-            "exitReason" to exitReason.trim().take(500),
-            "notes" to notes.trim().take(2000),
-            "ruleFollowed" to ruleFollowed,
-            "screenshotUri" to screenshotUri?.trim()?.take(1000)?.takeIf { it.isNotBlank() },
-            "tags" to tags.map { it.trim() }.filter { it.isNotBlank() }.take(15),
-            "createdAt" to FieldValue.serverTimestamp(),
-            "updatedAt" to FieldValue.serverTimestamp(),
-        )
-        @Suppress("UNCHECKED_CAST")
-        return raw.filterValues { it != null } as Map<String, Any>
-    }
-
-    fun toUpdateMap(): Map<String, Any?> {
-        return mapOf(
-            "tradeCode" to tradeCode.trim().take(40).ifBlank { "GE-0001" },
-            "instrument" to instrument.trim().take(20).ifBlank { "XAUUSD" },
-            "strategyId" to strategyId.trim().take(128),
-            "strategyName" to strategyName.trim().take(80).ifBlank { "Default Gold Strategy" },
-            "setupName" to setupName.trim().take(100),
-            "direction" to directionEnum().name,
-            "status" to statusEnum().name,
-            "entryEpochMillis" to entryEpochMillis.coerceAtLeast(0L),
-            "exitEpochMillis" to exitEpochMillis.coerceAtLeast(entryEpochMillis.coerceAtLeast(0L)),
-            "entryDateIst" to entryDateIst,
-            "entryTimeIst" to entryTimeIst,
-            "exitDateIst" to exitDateIst,
-            "exitTimeIst" to exitTimeIst,
-            "holdingDurationSeconds" to holdingDurationSeconds.coerceAtLeast(0L),
-            "overnightTrade" to overnightTrade,
-            "entryPrice" to entryPrice.coerceAtLeast(0.0),
-            "exitPrice" to exitPrice.coerceAtLeast(0.0),
-            "stopLoss" to (stopLoss?.coerceAtLeast(0.0) ?: FieldValue.delete()),
-            "takeProfit" to (takeProfit?.coerceAtLeast(0.0) ?: FieldValue.delete()),
-            "mfe" to (mfe ?: FieldValue.delete()),
-            "mae" to (mae ?: FieldValue.delete()),
-            "riskAmount" to riskAmount.coerceAtLeast(0.0),
-            "riskPercent" to riskPercent.coerceIn(0.0, 100.0),
-            "rewardAmount" to rewardAmount.coerceAtLeast(0.0),
-            "actualPnl" to actualPnl,
-            "rMultiple" to rMultiple,
-            "plannedRR" to plannedRR.coerceAtLeast(0.0),
-            "realizedRR" to realizedRR,
-            "sessionName" to sessionName.trim().take(40).ifBlank { SessionKey.CUSTOM.code },
-            "entryReason" to entryReason.trim().take(500),
-            "exitReason" to exitReason.trim().take(500),
-            "notes" to notes.trim().take(2000),
-            "ruleFollowed" to ruleFollowed,
-            "screenshotUri" to (screenshotUri?.trim()?.take(1000)?.takeIf { it.isNotBlank() } ?: FieldValue.delete()),
-            "tags" to tags.map { it.trim() }.filter { it.isNotBlank() }.take(15),
-            "updatedAt" to FieldValue.serverTimestamp(),
-        )
-    }
 }
 
-@Keep
-@IgnoreExtraProperties
 data class Strategy(
-    @DocumentId val id: String = "",
-    val userId: String = "",
+    val id: String = "",
     val name: String = "",
     val description: String = "",
     val setupRules: String = "",
     val riskParameters: String = "",
     val defaultRiskPercent: Double = 1.0,
     val defaultPlannedRR: Double = 2.0,
-    val createdAt: Timestamp? = null,
-    val updatedAt: Timestamp? = null,
-) {
-    fun toCreateMap(uid: String): Map<String, Any> = mapOf(
-        "userId" to uid,
-        "name" to name.trim().take(80).ifBlank { "Untitled Strategy" },
-        "description" to description.trim().take(1000),
-        "setupRules" to setupRules.trim().take(2000),
-        "riskParameters" to riskParameters.trim().take(500),
-        "defaultRiskPercent" to defaultRiskPercent.coerceIn(0.0, 100.0),
-        "defaultPlannedRR" to defaultPlannedRR.coerceIn(0.0, 100.0),
-        "createdAt" to FieldValue.serverTimestamp(),
-        "updatedAt" to FieldValue.serverTimestamp(),
-    )
+    val createdAtMillis: Long = 0L,
+    val updatedAtMillis: Long = 0L,
+)
 
-    fun toUpdateMap(): Map<String, Any> = mapOf(
-        "name" to name.trim().take(80).ifBlank { "Untitled Strategy" },
-        "description" to description.trim().take(1000),
-        "setupRules" to setupRules.trim().take(2000),
-        "riskParameters" to riskParameters.trim().take(500),
-        "defaultRiskPercent" to defaultRiskPercent.coerceIn(0.0, 100.0),
-        "defaultPlannedRR" to defaultPlannedRR.coerceIn(0.0, 100.0),
-        "updatedAt" to FieldValue.serverTimestamp(),
-    )
-}
-
-@Keep
-@IgnoreExtraProperties
 data class UserSettings(
-    @DocumentId val id: String = "preferences",
-    val userId: String = "",
+    val id: String = "preferences",
     val initialBalance: Double = 10000.0,
     val defaultInstrument: String = "XAUUSD",
     val defaultCurrency: String = "USD",
@@ -289,61 +166,11 @@ data class UserSettings(
     val breakevenMode: String = BreakevenMode.IGNORE.name,
     val winRateDenominatorMode: String = WinRateDenominatorMode.ALL_TRADES.name,
     val darkThemeEnabled: Boolean = true,
-    val createdAt: Timestamp? = null,
-    val updatedAt: Timestamp? = null,
+    val createdAtMillis: Long = 0L,
+    val updatedAtMillis: Long = 0L,
 ) {
     fun timeBucketModeEnum(): TimeBucketMode = TimeBucketMode.fromString(timeBucketMode)
     fun breakevenModeEnum(): BreakevenMode = BreakevenMode.fromString(breakevenMode)
     fun winRateDenominatorEnum(): WinRateDenominatorMode =
         WinRateDenominatorMode.fromString(winRateDenominatorMode)
-
-    fun toCreateMap(uid: String): Map<String, Any> = mapOf(
-        "userId" to uid,
-        "initialBalance" to initialBalance.coerceAtLeast(1.0),
-        "defaultInstrument" to defaultInstrument.trim().take(20).ifBlank { "XAUUSD" },
-        "defaultCurrency" to defaultCurrency.trim().take(10).ifBlank { "USD" },
-        "timezone" to "Asia/Kolkata",
-        "defaultRiskPercent" to defaultRiskPercent.coerceIn(0.0, 100.0),
-        "contractMultiplier" to contractMultiplier.coerceAtLeast(0.0001),
-        "asiaStartMinute" to asiaStartMinute.coerceIn(0L, 1439L),
-        "asiaEndMinute" to asiaEndMinute.coerceIn(0L, 1439L),
-        "londonStartMinute" to londonStartMinute.coerceIn(0L, 1439L),
-        "londonEndMinute" to londonEndMinute.coerceIn(0L, 1439L),
-        "newYorkStartMinute" to newYorkStartMinute.coerceIn(0L, 1439L),
-        "newYorkEndMinute" to newYorkEndMinute.coerceIn(0L, 1439L),
-        "customSessionName" to customSessionName.trim().take(40).ifBlank { "Custom" },
-        "customStartMinute" to customStartMinute.coerceIn(0L, 1439L),
-        "customEndMinute" to customEndMinute.coerceIn(0L, 1439L),
-        "timeBucketMode" to timeBucketModeEnum().name,
-        "customIntervalMinutes" to customIntervalMinutes.coerceIn(15L, 240L),
-        "breakevenMode" to breakevenModeEnum().name,
-        "winRateDenominatorMode" to winRateDenominatorEnum().name,
-        "darkThemeEnabled" to darkThemeEnabled,
-        "createdAt" to FieldValue.serverTimestamp(),
-        "updatedAt" to FieldValue.serverTimestamp(),
-    )
-
-    fun toUpdateMap(): Map<String, Any> = mapOf(
-        "initialBalance" to initialBalance.coerceAtLeast(1.0),
-        "defaultInstrument" to defaultInstrument.trim().take(20).ifBlank { "XAUUSD" },
-        "defaultCurrency" to defaultCurrency.trim().take(10).ifBlank { "USD" },
-        "timezone" to "Asia/Kolkata",
-        "defaultRiskPercent" to defaultRiskPercent.coerceIn(0.0, 100.0),
-        "contractMultiplier" to contractMultiplier.coerceAtLeast(0.0001),
-        "asiaStartMinute" to asiaStartMinute.coerceIn(0L, 1439L),
-        "asiaEndMinute" to asiaEndMinute.coerceIn(0L, 1439L),
-        "londonStartMinute" to londonStartMinute.coerceIn(0L, 1439L),
-        "londonEndMinute" to londonEndMinute.coerceIn(0L, 1439L),
-        "newYorkStartMinute" to newYorkStartMinute.coerceIn(0L, 1439L),
-        "newYorkEndMinute" to newYorkEndMinute.coerceIn(0L, 1439L),
-        "customSessionName" to customSessionName.trim().take(40).ifBlank { "Custom" },
-        "customStartMinute" to customStartMinute.coerceIn(0L, 1439L),
-        "customEndMinute" to customEndMinute.coerceIn(0L, 1439L),
-        "timeBucketMode" to timeBucketModeEnum().name,
-        "customIntervalMinutes" to customIntervalMinutes.coerceIn(15L, 240L),
-        "breakevenMode" to breakevenModeEnum().name,
-        "winRateDenominatorMode" to winRateDenominatorEnum().name,
-        "darkThemeEnabled" to darkThemeEnabled,
-        "updatedAt" to FieldValue.serverTimestamp(),
-    )
 }

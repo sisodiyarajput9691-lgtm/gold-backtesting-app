@@ -250,7 +250,7 @@ object CsvBackupManager {
                     ImportRowPreview(
                         rowNumber = rowNum,
                         trade = null,
-                        error = "Exit timestamp (${exitIst.dateString} ${exitIst.timeString}) is earlier than entry timestamp",
+                        error = "Exit timestamp (${exitIst.dateString} ${exitIst.time12Hour} IST) is earlier than entry timestamp",
                         rawSummary = cols.take(5).joinToString(" | "),
                     )
                 )
@@ -354,7 +354,7 @@ object CsvBackupManager {
                     rowNumber = rowNum,
                     trade = trade,
                     duplicateWarning = isDup,
-                    rawSummary = "${trade.tradeCode} · ${trade.entryDateIst} ${trade.entryTimeIst} IST · ${trade.direction} · ${trade.actualPnl}",
+                    rawSummary = "${trade.tradeCode} · ${trade.entryDateIst} ${entryIst.time12Hour} IST · ${trade.direction} · ${trade.actualPnl}",
                 )
             )
         }
