@@ -16,19 +16,36 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Detect Gradle project root
+        id: locate
+        run: |
+          SETTINGS_FILE=$(find . -maxdepth 4 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) -not -path "*/.*" | head -n 1)
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "::error::Could not find settings.gradle.kts or settings.gradle in repository."
+            ls -la
+            exit 1
+          fi
+          GRADLE_ROOT=$(dirname "$SETTINGS_FILE")
+          echo "Detected Gradle project root: $GRADLE_ROOT"
+          echo "gradle_root=$GRADLE_ROOT" >> "$GITHUB_OUTPUT"
+
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
 
-      - name: Setup Gradle
+      - name: Setup Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
 
       - name: Prepare debug signing keystore
+        working-directory: ${{ steps.locate.outputs.gradle_root }}
         run: |
           if [ -f debug.keystore.base64 ]; then
             base64 -d debug.keystore.base64 > debug.keystore
+            echo "Restored registered debug.keystore from debug.keystore.base64"
           elif [ ! -f debug.keystore ]; then
             keytool -genkeypair -v \
               -keystore debug.keystore \
@@ -39,22 +56,34 @@ jobs:
               -keysize 2048 \
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
+            echo "Generated fallback debug.keystore"
           fi
 
       - name: Build Debug APK
+        working-directory: ${{ steps.locate.outputs.gradle_root }}
         run: |
-          chmod +x gradlew
-          ./gradlew :app:assembleDebug
+          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            chmod +x gradlew
+            ./gradlew :app:assembleDebug
+          else
+            echo "Gradle wrapper files omitted in repo; using provisioned Gradle 9.3.1"
+            gradle :app:assembleDebug
+          fi
 
       - name: Verify APK output
+        working-directory: ${{ steps.locate.outputs.gradle_root }}
         run: |
-          test -f app/build/outputs/apk/debug/app-debug.apk
-          ls -lh app/build/outputs/apk/debug/app-debug.apk
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "::error::Expected APK not found at $APK_PATH"
+            exit 1
+          fi
+          ls -lh "$APK_PATH"
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: Gold-Backtesting-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ steps.locate.outputs.gradle_root }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
