@@ -36,7 +36,54 @@ jobs:
           java-version: "21"
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: false
+          packages: ""
+
+      - name: Accept Android SDK licenses and install required packages
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -z "$SDK_ROOT" ]; then
+            echo "::error::ANDROID_HOME / ANDROID_SDK_ROOT is not set after setup-android."
+            exit 1
+          fi
+
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name sdkmanager | head -n 1)"
+          fi
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "::error::Could not locate executable sdkmanager under $SDK_ROOT"
+            exit 1
+          fi
+          echo "Using sdkmanager: $SDKMANAGER (SDK root: $SDK_ROOT)"
+
+          # Accept all Android SDK licenses non-interactively (guard against SIGPIPE 141 from `yes`)
+          set +e +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null
+          LICENSE_EXIT=${PIPESTATUS[1]}
+          set -e -o pipefail
+          if [ "$LICENSE_EXIT" -ne 0 ]; then
+            echo "::error::Non-interactive sdkmanager --licenses failed with exit code $LICENSE_EXIT"
+            exit "$LICENSE_EXIT"
+          fi
+
+          # Install only the exact SDK packages required by GOLD EDGE v3.0
+          # (AGP 9.1.1, compileSdk 36.1, targetSdk 36, build-tools 36.0.0 — no Google TV, Wear OS, or unrelated packages)
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
+            "platform-tools" \
+            "platforms;android-36.1" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" </dev/null
+
+          if [ ! -d "$SDK_ROOT/licenses" ] || [ -z "$(ls -A "$SDK_ROOT/licenses")" ]; then
+            echo "::error::Android SDK licenses directory is missing or empty after acceptance."
+            exit 1
+          fi
+          echo "Accepted Android SDK licenses:"
+          ls -1 "$SDK_ROOT/licenses"
 
       - name: Setup Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
@@ -77,17 +124,26 @@ jobs:
             echo "Generated standard Android debug.keystore"
           fi
 
-      - name: Run unit tests & build Debug APK
+      - name: Run unit tests
         working-directory: ${{ steps.locate.outputs.gradle_root }}
         run: |
           if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
             chmod +x gradlew
-            ./gradlew :app:testDebugUnitTest --tests "com.example.GoldEdgeAnalyticsTest" --tests "com.example.GoldEdgeRepositoryTest" --tests "com.example.PartialExitAndScreenshotTest"
-            ./gradlew :app:assembleDebug
+            ./gradlew --no-daemon :app:testDebugUnitTest --tests "com.example.GoldEdgeAnalyticsTest" --tests "com.example.GoldEdgeRepositoryTest" --tests "com.example.PartialExitAndScreenshotTest"
           else
             echo "Gradle wrapper files omitted in repo; using provisioned Gradle 9.3.1"
-            gradle :app:testDebugUnitTest --tests "com.example.GoldEdgeAnalyticsTest" --tests "com.example.GoldEdgeRepositoryTest" --tests "com.example.PartialExitAndScreenshotTest"
-            gradle :app:assembleDebug
+            gradle --no-daemon :app:testDebugUnitTest --tests "com.example.GoldEdgeAnalyticsTest" --tests "com.example.GoldEdgeRepositoryTest" --tests "com.example.PartialExitAndScreenshotTest"
+          fi
+
+      - name: Build Debug APK
+        working-directory: ${{ steps.locate.outputs.gradle_root }}
+        run: |
+          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            chmod +x gradlew
+            ./gradlew --no-daemon :app:assembleDebug
+          else
+            echo "Gradle wrapper files omitted in repo; using provisioned Gradle 9.3.1"
+            gradle --no-daemon :app:assembleDebug
           fi
 
       - name: Verify APK output
