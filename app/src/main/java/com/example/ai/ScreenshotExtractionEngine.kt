@@ -2,6 +2,7 @@ package com.example.ai
 
 import com.example.analytics.IstTimeEngine
 import com.example.analytics.PartialExitEngine
+import com.example.model.ExtractionRecord
 import com.example.model.ScreenshotStage
 import com.example.model.SessionKey
 import com.example.model.Trade
@@ -9,19 +10,20 @@ import com.example.model.TradeDirection
 import com.example.model.TradeScreenshot
 import com.example.model.UserSettings
 import java.util.Locale
+import java.util.UUID
 import kotlin.math.abs
 
 /**
- * Provenance classification for every field shown in the Screenshot Review screen.
- * Strictly separates visually extracted values from calculated values, user inputs,
- * uncertain values, cross-screenshot conflicts, and missing/unreadable fields.
+ * Provenance classification for every field shown in the Screenshot Review screen (Part 3).
+ * Strictly separates visually extracted values from calculated values, user-confirmed values,
+ * uncertain values, cross-pass / cross-screenshot conflicts, and missing/unreadable fields.
  */
 enum class FieldSource(val label: String) {
     VISUALLY_EXTRACTED("EXTRACTED"),
     CALCULATED("CALCULATED"),
-    USER_ENTERED("USER"),
+    USER_ENTERED("USER_CONFIRMED"),
     UNCERTAIN("UNCERTAIN"),
-    CONFLICTING("CONFLICT"),
+    CONFLICTING("CONFLICTING"),
     UNKNOWN("MISSING"),
 }
 
@@ -96,10 +98,11 @@ data class ExtractedPartialExit(
     val exitTimeIst: String? = null,
     val realizedPnl: Double? = null,
     val exitReason: String? = null,
+    val isBreakEvenExit: Boolean = false,
 )
 
 /**
- * Canonical structured extraction payload returned by Gemini Vision for one screenshot.
+ * Canonical structured extraction payload returned by Gemini Vision for one screenshot (Part 2).
  * Null or "UNKNOWN" values are preserved honestly — no value is ever fabricated.
  */
 data class StructuredScreenshotExtraction(
@@ -111,20 +114,40 @@ data class StructuredScreenshotExtraction(
     val takeProfit: Double? = null,
     val exitPrice: Double? = null,
     val tradeDate: String? = null,
+    val exitDate: String? = null,
     val entryTime: String? = null,
     val exitTime: String? = null,
     val positionSize: Double? = null,
+    val exitLotSize: Double? = null,
+    val remainingPositionSize: Double? = null,
+    val initialRiskDistance: Double? = null,
+    val riskAmount: Double? = null,
     val riskPercent: Double? = null,
     val riskRewardRatio: Double? = null,
+    val targetRMultiple: Double? = null,
     val profitLoss: Double? = null,
+    val grossPnl: Double? = null,
+    val commission: Double? = null,
+    val swap: Double? = null,
+    val otherCosts: Double? = null,
+    val netPnl: Double? = null,
     val realizedR: Double? = null,
     val session: String? = null,
     val timeframe: String? = null,
+    val chartTimezone: String? = null,
+    val positionToolDetected: Boolean = false,
+    val stopLossMovedToBe: Boolean? = null,
+    val breakEvenSlPrice: Double? = null,
+    val trailingStopLoss: Double? = null,
     val screenshotType: ScreenshotStage = ScreenshotStage.UNKNOWN,
     val visiblePriceLevels: List<String> = emptyList(),
     val chartMarkers: List<String> = emptyList(),
+    val ocrVisibleTexts: List<String> = emptyList(),
     val setupQuality: String? = null,
     val strategyName: String? = null,
+    val entryReason: String? = null,
+    val exitReason: String? = null,
+    val marketConditions: String? = null,
     val tradeMistakes: String? = null,
     val emotionalState: String? = null,
     val tradeNotes: String? = null,
@@ -133,6 +156,9 @@ data class StructuredScreenshotExtraction(
     val fieldEvidence: Map<String, String> = emptyMap(),
     val missingFields: List<String> = emptyList(),
     val conflicts: List<String> = emptyList(),
+    val rawJsonPayload: String = "",
+    val passCount: Int = 1,
+    val modelUsed: String = "",
 )
 
 data class FieldConflict(
@@ -149,7 +175,7 @@ data class DuplicateTradeMatch(
 )
 
 /**
- * Unified trade draft prepared from 1..N screenshots for mandatory user confirmation.
+ * Unified trade draft prepared from 1..8 screenshots for mandatory user confirmation (Parts 2, 3, 11).
  * Nothing is saved to Room until the user explicitly confirms in ScreenshotReviewScreen.
  */
 data class ScreenshotReviewDraft(
@@ -163,22 +189,41 @@ data class ScreenshotReviewDraft(
     val takeProfit: Double? = null,
     val exitPrice: Double? = null,
     val positionSize: Double? = null,
+    val exitLotSize: Double? = null,
+    val remainingPositionSize: Double? = null,
+    val riskAmount: Double? = null,
     val riskPercent: Double? = null,
     val extractedRiskReward: Double? = null,
+    val targetRMultiple: Double? = null,
     val profitLoss: Double? = null,
+    val grossPnl: Double? = null,
+    val commission: Double? = null,
+    val swap: Double? = null,
+    val otherCosts: Double? = null,
+    val netPnl: Double? = null,
     val extractedRealizedR: Double? = null,
     val tradeDateIst: String? = null,
     val entryTimeIst: String? = null,
     val exitDateIst: String? = null,
     val exitTimeIst: String? = null,
     val sessionCode: String? = null,
+    val chartTimezoneDetected: String? = null,
+    val needsTimezoneConfirmation: Boolean = false,
+    val isSetupOnlyScreenshot: Boolean = false,
+    val stopLossMovedToBe: Boolean = false,
+    val breakEvenSlPrice: Double? = null,
+    val trailingStopLoss: Double? = null,
     val setupQuality: String? = null,
     val strategyName: String? = null,
+    val entryReason: String? = null,
+    val exitReason: String? = null,
+    val marketConditions: String? = null,
     val mistakes: String? = null,
     val emotionalState: String? = null,
     val notes: String? = null,
     val visiblePriceLevels: List<String> = emptyList(),
     val chartMarkers: List<String> = emptyList(),
+    val calculatedInitialRiskDistance: Double? = null,
     val calculatedPlannedRR: Double? = null,
     val calculatedRealizedR: Double? = null,
     val calculatedDurationSeconds: Long? = null,
@@ -190,6 +235,8 @@ data class ScreenshotReviewDraft(
     val uncertainFields: List<String> = emptyList(),
     val conflicts: List<FieldConflict> = emptyList(),
     val duplicateMatches: List<DuplicateTradeMatch> = emptyList(),
+    val rawExtractionRecords: List<ExtractionRecord> = emptyList(),
+    val extractionPassCount: Int = 1,
     val aiEngineMode: AiEngineMode = AiEngineMode.LIVE_GEMINI_VISION,
     val modelUsed: String = "",
     val aiStatusTitle: String = "",
@@ -211,7 +258,7 @@ sealed interface ScreenshotAnalysisResult {
 }
 
 /**
- * Abstraction for analyzing 1..N trade screenshots into a unified [ScreenshotReviewDraft].
+ * Abstraction for analyzing 1..8 trade screenshots into a unified [ScreenshotReviewDraft].
  * Implementations MUST obey strict no-guessing rules and never write directly to Room.
  */
 interface ScreenshotAnalyzerService {
@@ -272,12 +319,13 @@ class LocalAssistedScreenshotAnalyzer : ScreenshotAnalyzerService {
 
 /**
  * Deterministic, pure-Kotlin engine for:
- * 1. Parsing and validating structured Gemini Vision JSON responses (runs on JVM & Android).
- * 2. Merging multiple screenshots of the same trade into ONE unified trade draft with per-field evidence.
- * 3. Detecting cross-screenshot conflicts instead of silently guessing.
- * 4. Separating EXTRACTED vs. CALCULATED vs. UNCERTAIN vs. CONFLICT vs. MISSING fields.
- * 5. Detecting duplicate screenshots (SHA-256) and duplicate trades (entry fingerprint).
- * 6. Classifying App Check, network, quota, timeout, and API errors cleanly for retry UX.
+ * 1. Parsing and validating structured Gemini Vision JSON responses (all Part 2 fields).
+ * 2. Deciding when Pass 2 crop-and-zoom retry is needed to solve missing TradingView fields.
+ * 3. Cross-validating Pass 1 (full-res) vs Pass 2 (zoomed crops) without silently overwriting conflicts.
+ * 4. Verifying TradingView BUY/SELL geometry (SL < Entry < TP for BUY; TP < Entry < SL for SELL).
+ * 5. Enforcing Setup-Screenshot non-fabrication guard (never invent exit/result from setup screenshot).
+ * 6. Merging 1..8 screenshots of the same trade into ONE unified trade draft with ExtractionRecord audit trail.
+ * 7. Detecting duplicate screenshots (SHA-256) and duplicate trades (entry fingerprint).
  */
 object ScreenshotExtractionEngine {
 
@@ -307,21 +355,264 @@ object ScreenshotExtractionEngine {
         "take_profit" to "Take Profit",
         "exit_price" to "Exit Price",
         "trade_date" to "Trade Date (IST)",
+        "exit_date" to "Exit Date (IST)",
         "entry_time" to "Entry Time (IST)",
         "exit_time" to "Exit Time (IST)",
-        "position_size" to "Position Size",
+        "position_size" to "Initial Lot Size",
+        "exit_lot_size" to "Exit Lot Size",
+        "remaining_position_size" to "Remaining Size",
+        "initial_risk_distance" to "Initial Risk Distance",
+        "risk_amount" to "Risk Amount",
         "risk_percent" to "Risk %",
-        "risk_reward_ratio" to "Risk-to-Reward",
+        "risk_reward_ratio" to "Planned R:R",
+        "target_r_multiple" to "Target R-Multiple",
         "profit_loss" to "Profit / Loss",
+        "gross_pnl" to "Gross P&L",
+        "commission" to "Commission",
+        "swap" to "Swap",
+        "other_costs" to "Other Costs",
+        "net_pnl" to "Net P&L",
         "realized_r" to "Realized R",
         "session" to "Session",
         "timeframe" to "Timeframe",
+        "chart_timezone" to "Chart Timezone",
         "setup_quality" to "Setup Quality",
         "strategy_name" to "Strategy",
+        "entry_reason" to "Entry Reason",
+        "exit_reason" to "Exit Reason",
+        "market_conditions" to "Market Conditions",
         "trade_mistakes" to "Mistakes",
         "emotional_state" to "Emotional State",
         "trade_notes" to "Trade Notes",
     )
+
+    /**
+     * Determines whether Stage 2 crop-and-zoom retry should run for a screenshot.
+     * Triggers whenever critical visible TradingView/chart fields remain null or LOW confidence.
+     */
+    fun needsCropZoomRetry(
+        pass1: StructuredScreenshotExtraction,
+        stageHint: ScreenshotStage,
+    ): Boolean {
+        val effectiveStage = if (stageHint != ScreenshotStage.UNKNOWN) stageHint else pass1.screenshotType
+        val coreMissing = pass1.symbol == null ||
+            pass1.timeframe == null ||
+            pass1.direction == null ||
+            pass1.entryPrice == null ||
+            pass1.stopLoss == null ||
+            pass1.takeProfit == null ||
+            pass1.tradeDate == null ||
+            pass1.entryTime == null
+
+        val exitExpected = effectiveStage in setOf(
+            ScreenshotStage.PARTIAL_EXIT,
+            ScreenshotStage.FINAL_EXIT,
+            ScreenshotStage.RESULT,
+        )
+        val exitMissing = exitExpected && (pass1.exitPrice == null || pass1.exitTime == null)
+
+        val coreLowConfidence = listOf(
+            "symbol", "timeframe", "direction", "entry_price", "stop_loss", "take_profit", "trade_date", "entry_time"
+        ).any { pass1.confidence[it] == FieldConfidence.LOW }
+
+        return coreMissing || exitMissing || coreLowConfidence
+    }
+
+    /**
+     * Identifies which specific TradingView regions should be cropped for Pass 2 retry.
+     */
+    fun targetRegionsForRetry(
+        pass1: StructuredScreenshotExtraction,
+        stageHint: ScreenshotStage,
+    ): List<ChartRegionCropper.ChartRegionType> {
+        val regions = linkedSetOf<ChartRegionCropper.ChartRegionType>()
+        if (pass1.symbol == null || pass1.timeframe == null ||
+            pass1.confidence["symbol"] == FieldConfidence.LOW ||
+            pass1.confidence["timeframe"] == FieldConfidence.LOW
+        ) {
+            regions.add(ChartRegionCropper.ChartRegionType.TOP_TOOLBAR)
+        }
+        val exitExpected = stageHint in setOf(ScreenshotStage.PARTIAL_EXIT, ScreenshotStage.FINAL_EXIT, ScreenshotStage.RESULT)
+        if (pass1.entryPrice == null || pass1.stopLoss == null || pass1.takeProfit == null ||
+            (exitExpected && pass1.exitPrice == null) ||
+            pass1.confidence["entry_price"] == FieldConfidence.LOW ||
+            pass1.confidence["stop_loss"] == FieldConfidence.LOW ||
+            pass1.confidence["take_profit"] == FieldConfidence.LOW
+        ) {
+            regions.add(ChartRegionCropper.ChartRegionType.RIGHT_PRICE_SCALE)
+            regions.add(ChartRegionCropper.ChartRegionType.CENTER_POSITION_TOOL)
+        }
+        if (pass1.tradeDate == null || pass1.entryTime == null || pass1.chartTimezone == null ||
+            (exitExpected && pass1.exitTime == null) ||
+            pass1.confidence["trade_date"] == FieldConfidence.LOW ||
+            pass1.confidence["entry_time"] == FieldConfidence.LOW
+        ) {
+            regions.add(ChartRegionCropper.ChartRegionType.BOTTOM_TIME_AXIS)
+        }
+        if (pass1.direction == null || pass1.riskRewardRatio == null || pass1.positionSize == null) {
+            regions.add(ChartRegionCropper.ChartRegionType.CENTER_POSITION_TOOL)
+        }
+        return if (regions.isEmpty()) ChartRegionCropper.ChartRegionType.entries else regions.toList()
+    }
+
+    /**
+     * Cross-validates Pass 1 (full-resolution image) and Pass 2 (cropped/zoomed regions).
+     * - Fills Pass 1 missing fields from Pass 2.
+     * - Upgrades LOW-confidence Pass 1 readings when Pass 2 provides HIGH/MEDIUM clarity.
+     * - Preserves disagreements between confident readings as explicit conflicts instead of silently overwriting.
+     */
+    fun crossValidatePasses(
+        pass1: StructuredScreenshotExtraction,
+        pass2: StructuredScreenshotExtraction,
+    ): StructuredScreenshotExtraction {
+        val mergedConfidence = pass1.confidence.toMutableMap()
+        val mergedEvidence = pass1.fieldEvidence.toMutableMap()
+        val mergedConflicts = pass1.conflicts.toMutableList()
+        pass2.conflicts.forEach { if (it !in mergedConflicts) mergedConflicts.add(it) }
+
+        fun <T> mergeField(
+            key: String,
+            v1: T?,
+            v2: T?,
+            eq: (T, T) -> Boolean = { a, b -> a == b },
+            fmt: (T) -> String = { it.toString() },
+        ): T? {
+            val c1 = pass1.confidence[key] ?: FieldConfidence.MEDIUM
+            val c2 = pass2.confidence[key] ?: FieldConfidence.MEDIUM
+            val e1 = pass1.fieldEvidence[key]
+            val e2 = pass2.fieldEvidence[key]
+            return when {
+                v1 == null && v2 == null -> null
+                v1 == null && v2 != null -> {
+                    mergedConfidence[key] = c2
+                    mergedEvidence[key] = "Pass 2 Zoom: ${e2 ?: fmt(v2)}"
+                    v2
+                }
+                v1 != null && v2 == null -> {
+                    v1
+                }
+                v1 != null && v2 != null && eq(v1, v2) -> {
+                    // Both passes independently agree -> boost confidence to HIGH
+                    mergedConfidence[key] = FieldConfidence.HIGH
+                    mergedEvidence[key] = "${e1 ?: fmt(v1)} (verified by Pass 2 zoom)"
+                    v1
+                }
+                else -> {
+                    // Disagreement between Pass 1 and Pass 2
+                    if (c1 == FieldConfidence.LOW && c2 != FieldConfidence.LOW) {
+                        mergedConfidence[key] = c2
+                        mergedEvidence[key] = "Pass 2 Zoom clarified low-confidence Pass 1 (${fmt(v1!!)} -> ${fmt(v2!!)}): ${e2.orEmpty()}"
+                        v2
+                    } else if (c2 == FieldConfidence.LOW && c1 != FieldConfidence.LOW) {
+                        v1
+                    } else {
+                        // Preserve conflict honestly for manual review!
+                        val label = FIELD_LABELS[key] ?: key
+                        mergedConflicts.add("Pass 1 vs Pass 2 Zoom mismatch for $label: ${fmt(v1!!)} vs ${fmt(v2!!)} — manual verification required.")
+                        mergedConfidence[key] = FieldConfidence.LOW
+                        mergedEvidence[key] = "Conflict: Pass 1=${fmt(v1)} vs Zoom=${fmt(v2)}"
+                        v1
+                    }
+                }
+            }
+        }
+
+        val priceEq: (Double, Double) -> Boolean = { a, b -> abs(a - b) < 0.05 }
+        val numEq: (Double, Double) -> Boolean = { a, b -> abs(a - b) < 0.01 }
+
+        val symbol = mergeField("symbol", pass1.symbol, pass2.symbol)
+        val direction = mergeField("direction", pass1.direction, pass2.direction)
+        val entryPrice = mergeField("entry_price", pass1.entryPrice, pass2.entryPrice, priceEq) { formatNum(it) }
+        val stopLoss = mergeField("stop_loss", pass1.stopLoss, pass2.stopLoss, priceEq) { formatNum(it) }
+        val takeProfit = mergeField("take_profit", pass1.takeProfit, pass2.takeProfit, priceEq) { formatNum(it) }
+        val exitPrice = mergeField("exit_price", pass1.exitPrice, pass2.exitPrice, priceEq) { formatNum(it) }
+        val tradeDate = mergeField("trade_date", pass1.tradeDate, pass2.tradeDate)
+        val exitDate = mergeField("exit_date", pass1.exitDate, pass2.exitDate)
+        val entryTime = mergeField("entry_time", pass1.entryTime, pass2.entryTime)
+        val exitTime = mergeField("exit_time", pass1.exitTime, pass2.exitTime)
+        val positionSize = mergeField("position_size", pass1.positionSize, pass2.positionSize, { a, b -> abs(a - b) < 0.001 }) { formatNum(it) }
+        val exitLotSize = mergeField("exit_lot_size", pass1.exitLotSize, pass2.exitLotSize, { a, b -> abs(a - b) < 0.001 }) { formatNum(it) }
+        val remainingSize = mergeField("remaining_position_size", pass1.remainingPositionSize, pass2.remainingPositionSize, { a, b -> abs(a - b) < 0.001 }) { formatNum(it) }
+        val riskAmount = mergeField("risk_amount", pass1.riskAmount, pass2.riskAmount, numEq) { formatNum(it) }
+        val riskPercent = mergeField("risk_percent", pass1.riskPercent, pass2.riskPercent, numEq) { formatNum(it) }
+        val rr = mergeField("risk_reward_ratio", pass1.riskRewardRatio, pass2.riskRewardRatio, numEq) { formatNum(it) }
+        val targetR = mergeField("target_r_multiple", pass1.targetRMultiple, pass2.targetRMultiple, numEq) { formatNum(it) }
+        val profitLoss = mergeField("profit_loss", pass1.profitLoss, pass2.profitLoss, numEq) { formatNum(it) }
+        val grossPnl = mergeField("gross_pnl", pass1.grossPnl, pass2.grossPnl, numEq) { formatNum(it) }
+        val commission = mergeField("commission", pass1.commission, pass2.commission, numEq) { formatNum(it) }
+        val swap = mergeField("swap", pass1.swap, pass2.swap, numEq) { formatNum(it) }
+        val otherCosts = mergeField("other_costs", pass1.otherCosts, pass2.otherCosts, numEq) { formatNum(it) }
+        val netPnl = mergeField("net_pnl", pass1.netPnl, pass2.netPnl, numEq) { formatNum(it) }
+        val realizedR = mergeField("realized_r", pass1.realizedR, pass2.realizedR, numEq) { formatNum(it) }
+        val session = mergeField("session", pass1.session, pass2.session)
+        val timeframe = mergeField("timeframe", pass1.timeframe, pass2.timeframe)
+        val chartTz = mergeField("chart_timezone", pass1.chartTimezone, pass2.chartTimezone)
+
+        val mergedMissing = computeMissingFieldList(
+            symbol, direction, entryPrice, stopLoss, takeProfit, exitPrice,
+            tradeDate, entryTime, exitTime, positionSize, riskPercent, profitLoss, realizedR, session, timeframe
+        )
+
+        return pass1.copy(
+            symbol = symbol,
+            direction = direction,
+            entryPrice = entryPrice,
+            stopLoss = stopLoss,
+            takeProfit = takeProfit,
+            exitPrice = exitPrice,
+            tradeDate = tradeDate,
+            exitDate = exitDate,
+            entryTime = entryTime,
+            exitTime = exitTime,
+            positionSize = positionSize,
+            exitLotSize = exitLotSize,
+            remainingPositionSize = remainingSize,
+            riskAmount = riskAmount,
+            riskPercent = riskPercent,
+            riskRewardRatio = rr,
+            targetRMultiple = targetR,
+            profitLoss = profitLoss,
+            grossPnl = grossPnl,
+            commission = commission,
+            swap = swap,
+            otherCosts = otherCosts,
+            netPnl = netPnl,
+            realizedR = realizedR,
+            session = session,
+            timeframe = timeframe,
+            chartTimezone = chartTz,
+            positionToolDetected = pass1.positionToolDetected || pass2.positionToolDetected,
+            stopLossMovedToBe = pass1.stopLossMovedToBe ?: pass2.stopLossMovedToBe,
+            breakEvenSlPrice = pass1.breakEvenSlPrice ?: pass2.breakEvenSlPrice,
+            trailingStopLoss = pass1.trailingStopLoss ?: pass2.trailingStopLoss,
+            visiblePriceLevels = (pass1.visiblePriceLevels + pass2.visiblePriceLevels).distinct(),
+            chartMarkers = (pass1.chartMarkers + pass2.chartMarkers).distinct(),
+            ocrVisibleTexts = (pass1.ocrVisibleTexts + pass2.ocrVisibleTexts).distinct(),
+            setupQuality = pass1.setupQuality ?: pass2.setupQuality,
+            strategyName = pass1.strategyName ?: pass2.strategyName,
+            entryReason = pass1.entryReason ?: pass2.entryReason,
+            exitReason = pass1.exitReason ?: pass2.exitReason,
+            marketConditions = pass1.marketConditions ?: pass2.marketConditions,
+            tradeMistakes = pass1.tradeMistakes ?: pass2.tradeMistakes,
+            emotionalState = pass1.emotionalState ?: pass2.emotionalState,
+            tradeNotes = pass1.tradeNotes ?: pass2.tradeNotes,
+            partialExits = (pass1.partialExits + pass2.partialExits).distinctBy {
+                Triple(it.exitPrice, it.closedVolume, it.exitTimeIst)
+            },
+            confidence = mergedConfidence,
+            fieldEvidence = mergedEvidence,
+            missingFields = mergedMissing,
+            conflicts = mergedConflicts,
+            rawJsonPayload = buildString {
+                if (pass1.rawJsonPayload.isNotBlank()) append("PASS1:\n").append(pass1.rawJsonPayload)
+                if (pass2.rawJsonPayload.isNotBlank()) {
+                    if (isNotEmpty()) append("\n---\n")
+                    append("PASS2_ZOOM:\n").append(pass2.rawJsonPayload)
+                }
+            },
+            passCount = pass1.passCount + 1,
+        )
+    }
 
     /**
      * Classifies an exception from Firebase AI Logic / App Check / network into an actionable
@@ -438,24 +729,21 @@ object ScreenshotExtractionEngine {
         }
     }
 
-    private fun sanitizeDiagnosticDetail(raw: String): String {
-        // Strip any accidental bearer/API tokens or overly long stack noise
-        return raw
-            .replace(Regex("AIza[0-9A-Za-z_-]{15,}"), "[REDACTED_KEY]")
-            .replace(Regex("Bearer\\s+[A-Za-z0-9._-]+", RegexOption.IGNORE_CASE), "Bearer [REDACTED]")
-            .replace(Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"), "[REDACTED_TOKEN]")
-            .trim()
-            .take(260)
-    }
+    private fun sanitizeDiagnosticDetail(raw: String): String = raw
+        .replace(Regex("AIza[0-9A-Za-z_-]{15,}"), "[REDACTED_KEY]")
+        .replace(Regex("Bearer\\s+[A-Za-z0-9._-]+", RegexOption.IGNORE_CASE), "Bearer [REDACTED]")
+        .replace(Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"), "[REDACTED_TOKEN]")
+        .trim()
+        .take(260)
 
     /**
      * Parses a structured vision JSON string into [StructuredScreenshotExtraction].
      * Rejects invalid/non-numeric strings safely (treats "UNKNOWN", "", "N/A", "null" as null).
-     * Handles raw JSON (from responseSchema) and cleanly strips fences if ever present in tests.
      */
     fun parseStructuredJson(
         rawJson: String,
         screenshotIndex: Int = 0,
+        modelUsed: String = "",
     ): Result<StructuredScreenshotExtraction> {
         val cleaned = stripCodeFences(rawJson).trim()
         if (cleaned.isEmpty()) {
@@ -479,13 +767,26 @@ object ScreenshotExtractionEngine {
             val takeProfit = parseStrictPositiveDouble(root["take_profit"])
             val exitPrice = parseStrictPositiveDouble(root["exit_price"])
             val positionSize = parseStrictPositiveDouble(root["position_size"])
+            val exitLotSize = parseStrictPositiveDouble(root["exit_lot_size"])
+            val remainingSize = parseStrictNonNegativeDouble(root["remaining_position_size"])
+            val initialRiskDist = parseStrictPositiveDouble(root["initial_risk_distance"])
+            val riskAmount = parseStrictPositiveDouble(root["risk_amount"])
             val riskPercent = parseStrictPositiveDouble(root["risk_percent"])?.takeIf { it <= 100.0 }
             val riskRewardRatio = parseStrictPositiveDouble(root["risk_reward_ratio"])
+            val targetRMultiple = parseStrictPositiveDouble(root["target_r_multiple"]) ?: riskRewardRatio
             val profitLoss = parseStrictSignedDouble(root["profit_loss"])
+            val grossPnl = parseStrictSignedDouble(root["gross_pnl"])
+            val commission = parseStrictNonNegativeDouble(root["commission"])
+            val swap = parseStrictSignedDouble(root["swap"])
+            val otherCosts = parseStrictNonNegativeDouble(root["other_costs"])
+            val netPnl = parseStrictSignedDouble(root["net_pnl"])
             val realizedR = parseStrictSignedDouble(root["realized_r"])
 
             val rawDate = cleanText(root["trade_date"])
             val tradeDate = rawDate?.let { IstTimeEngine.normalizeDateString(it) }
+
+            val rawExitDate = cleanText(root["exit_date"])
+            val exitDate = rawExitDate?.let { IstTimeEngine.normalizeDateString(it) }
 
             val rawEntryTime = cleanText(root["entry_time"])
             val entryTime = rawEntryTime?.let { IstTimeEngine.normalizeTimeString(it) }
@@ -497,6 +798,11 @@ object ScreenshotExtractionEngine {
             val session = rawSession?.let { SessionKey.fromString(it).code }
 
             val timeframe = cleanText(root["timeframe"])?.uppercase(Locale.US)
+            val chartTimezone = cleanText(root["chart_timezone"])
+            val positionToolDetected = (root["position_tool_detected"] as? Boolean) == true
+            val stopLossMovedToBe = root["stop_loss_moved_to_be"] as? Boolean
+            val breakEvenSlPrice = parseStrictPositiveDouble(root["break_even_sl_price"])
+            val trailingStopLoss = parseStrictPositiveDouble(root["trailing_stop_loss"])
             val stage = parseStage(cleanText(root["screenshot_type"]))
 
             val visiblePriceLevels = (root["visible_price_levels"] as? List<*>)
@@ -507,8 +813,15 @@ object ScreenshotExtractionEngine {
                 ?.mapNotNull { cleanText(it) }
                 .orEmpty()
 
+            val ocrVisibleTexts = (root["ocr_visible_texts"] as? List<*>)
+                ?.mapNotNull { cleanText(it) }
+                .orEmpty()
+
             val setupQuality = cleanText(root["setup_quality"])
             val strategyName = cleanText(root["strategy_name"])
+            val entryReason = cleanText(root["entry_reason"])
+            val exitReason = cleanText(root["exit_reason"])
+            val marketConditions = cleanText(root["market_conditions"])
             val tradeMistakes = cleanText(root["trade_mistakes"])
             val emotionalState = cleanText(root["emotional_state"])
             val tradeNotes = cleanText(root["trade_notes"])
@@ -542,28 +855,20 @@ object ScreenshotExtractionEngine {
                 val time = cleanText(obj["exit_time"])?.let { IstTimeEngine.normalizeTimeString(it) }
                 val pnl = parseStrictSignedDouble(obj["profit_loss"])
                 val reason = cleanText(obj["exit_reason"])
+                val isBe = (obj["is_break_even_exit"] as? Boolean) == true ||
+                    reason?.uppercase(Locale.US)?.let { "BE" in it || "BREAK EVEN" in it } == true
                 if (vol == null && pct == null && price == null && pnl == null) null
-                else ExtractedPartialExit(vol, pct, price, time, pnl, reason)
+                else ExtractedPartialExit(vol, pct, price, time, pnl, reason, isBe)
             }.orEmpty()
 
-            // Auto-compute missing fields from actual parsed nulls + declared missing
             val computedMissing = linkedSetOf<String>()
             computedMissing.addAll(declaredMissing)
-            if (symbol == null) computedMissing.add("symbol")
-            if (direction == null) computedMissing.add("direction")
-            if (entryPrice == null) computedMissing.add("entry_price")
-            if (stopLoss == null) computedMissing.add("stop_loss")
-            if (takeProfit == null) computedMissing.add("take_profit")
-            if (exitPrice == null) computedMissing.add("exit_price")
-            if (tradeDate == null) computedMissing.add("trade_date")
-            if (entryTime == null) computedMissing.add("entry_time")
-            if (exitTime == null) computedMissing.add("exit_time")
-            if (positionSize == null) computedMissing.add("position_size")
-            if (riskPercent == null) computedMissing.add("risk_percent")
-            if (profitLoss == null) computedMissing.add("profit_loss")
-            if (realizedR == null) computedMissing.add("realized_r")
-            if (session == null) computedMissing.add("session")
-            if (timeframe == null) computedMissing.add("timeframe")
+            computedMissing.addAll(
+                computeMissingFieldList(
+                    symbol, direction, entryPrice, stopLoss, takeProfit, exitPrice,
+                    tradeDate, entryTime, exitTime, positionSize, riskPercent, profitLoss, realizedR, session, timeframe
+                )
+            )
 
             Result.success(
                 StructuredScreenshotExtraction(
@@ -575,20 +880,40 @@ object ScreenshotExtractionEngine {
                     takeProfit = takeProfit,
                     exitPrice = exitPrice,
                     tradeDate = tradeDate,
+                    exitDate = exitDate,
                     entryTime = entryTime,
                     exitTime = exitTime,
                     positionSize = positionSize,
+                    exitLotSize = exitLotSize,
+                    remainingPositionSize = remainingSize,
+                    initialRiskDistance = initialRiskDist,
+                    riskAmount = riskAmount,
                     riskPercent = riskPercent,
                     riskRewardRatio = riskRewardRatio,
+                    targetRMultiple = targetRMultiple,
                     profitLoss = profitLoss,
+                    grossPnl = grossPnl,
+                    commission = commission,
+                    swap = swap,
+                    otherCosts = otherCosts,
+                    netPnl = netPnl,
                     realizedR = realizedR,
                     session = session,
                     timeframe = timeframe,
+                    chartTimezone = chartTimezone,
+                    positionToolDetected = positionToolDetected,
+                    stopLossMovedToBe = stopLossMovedToBe,
+                    breakEvenSlPrice = breakEvenSlPrice,
+                    trailingStopLoss = trailingStopLoss,
                     screenshotType = stage,
                     visiblePriceLevels = visiblePriceLevels,
                     chartMarkers = chartMarkers,
+                    ocrVisibleTexts = ocrVisibleTexts,
                     setupQuality = setupQuality,
                     strategyName = strategyName,
+                    entryReason = entryReason,
+                    exitReason = exitReason,
+                    marketConditions = marketConditions,
                     tradeMistakes = tradeMistakes,
                     emotionalState = emotionalState,
                     tradeNotes = tradeNotes,
@@ -597,6 +922,9 @@ object ScreenshotExtractionEngine {
                     fieldEvidence = evidenceMap,
                     missingFields = computedMissing.toList(),
                     conflicts = declaredConflicts,
+                    rawJsonPayload = cleaned,
+                    passCount = 1,
+                    modelUsed = modelUsed,
                 )
             )
         } catch (e: Exception) {
@@ -605,17 +933,9 @@ object ScreenshotExtractionEngine {
     }
 
     /**
-     * Merges 1..N structured screenshot extractions representing one trade lifecycle into a
-     * single [ScreenshotReviewDraft].
-     *
-     * Rules:
-     * - Multiple screenshots combine into ONE trade (never duplicates into N trades).
-     * - Tracks which screenshot(s) support every extracted value in [ScreenshotReviewDraft.fieldEvidence].
-     * - If two screenshots report conflicting values for the same field, records a [FieldConflict]
-     *   and marks that field as [FieldSource.CONFLICTING].
-     * - Calculated fields (planned RR, realized R, holding duration, IST session from entry time)
-     *   are tagged [FieldSource.CALCULATED] and kept clearly separate from extracted fields.
-     * - Checks existing trades for duplicate screenshot SHA-256 hashes or matching trade fingerprints.
+     * Merges 1..8 structured screenshot extractions representing one trade lifecycle into a
+     * single [ScreenshotReviewDraft], verifying geometry, guarding setup-only screenshots against
+     * fabricated exits, flagging unknown chart timezones, and building ExtractionRecord audit entries.
      */
     fun mergeMultiScreenshotExtractions(
         screenshots: List<TradeScreenshot>,
@@ -630,15 +950,46 @@ object ScreenshotExtractionEngine {
         val conflicts = mutableListOf<FieldConflict>()
         val uncertainFields = mutableListOf<String>()
 
-        fun stageForShot(shotIdx: Int): String {
+        fun stageForShot(shotIdx: Int): ScreenshotStage {
             val fromShot = screenshots.getOrNull(shotIdx)?.stageEnum()
             val fromExt = extractions.firstOrNull { it.screenshotIndex == shotIdx }?.screenshotType
-            val resolved = when {
+            return when {
                 fromShot != null && fromShot != ScreenshotStage.UNKNOWN -> fromShot
                 fromExt != null && fromExt != ScreenshotStage.UNKNOWN -> fromExt
                 else -> ScreenshotStage.UNKNOWN
             }
-            return resolved.label
+        }
+
+        // Detect setup-only screenshot set (no PARTIAL_EXIT, FINAL_EXIT, RESULT, or MANAGEMENT exit screenshot)
+        val hasExitStageShot = screenshots.indices.any { idx ->
+            stageForShot(idx) in setOf(
+                ScreenshotStage.PARTIAL_EXIT,
+                ScreenshotStage.FINAL_EXIT,
+                ScreenshotStage.RESULT,
+            )
+        }
+        val allSetupOnly = screenshots.isNotEmpty() && !hasExitStageShot &&
+            screenshots.indices.all { idx -> stageForShot(idx) == ScreenshotStage.SETUP }
+
+        // Enforce strict non-fabrication on Setup-only screenshots:
+        // Never allow an inferred exitPrice == takeProfit or fabricated P&L when only a SETUP screenshot is given
+        // and no explicit closed P&L / partial exit marker exists.
+        val sanitizedExtractions = if (allSetupOnly) {
+            extractions.map { ext ->
+                val exitLooksLikeCopiedTp = ext.exitPrice != null && ext.takeProfit != null &&
+                    abs(ext.exitPrice - ext.takeProfit) < 0.01 &&
+                    ext.exitTime == null && ext.profitLoss == null && ext.partialExits.isEmpty()
+                if (exitLooksLikeCopiedTp) {
+                    ext.copy(
+                        exitPrice = null,
+                        realizedR = null,
+                    )
+                } else {
+                    ext
+                }
+            }
+        } else {
+            extractions
         }
 
         fun <T> resolveField(
@@ -654,7 +1005,7 @@ object ScreenshotExtractionEngine {
                 val evidenceNote: String?,
             )
 
-            val candidates = extractions.mapNotNull { ext ->
+            val candidates = sanitizedExtractions.mapNotNull { ext ->
                 val v = extractor(ext) ?: return@mapNotNull null
                 val conf = ext.confidence[fieldKey] ?: FieldConfidence.MEDIUM
                 val ev = ext.fieldEvidence[fieldKey]
@@ -666,14 +1017,12 @@ object ScreenshotExtractionEngine {
                 return null
             }
 
-            // Record supporting screenshot attribution for every candidate
             fieldEvidence[fieldKey] = candidates.map { c ->
-                val shotLabel = "Shot #${c.shotIndex + 1} (${stageForShot(c.shotIndex)})"
+                val shotLabel = "Shot #${c.shotIndex + 1} (${stageForShot(c.shotIndex).label})"
                 val detail = c.evidenceNote?.takeIf { it.isNotBlank() }?.let { " — $it" } ?: ""
                 "$shotLabel: ${formatter(c.value)}$detail"
             }
 
-            // Cluster distinct values using equivalence comparator
             val distinctValues = mutableListOf<T>()
             val distinctDisplay = mutableListOf<String>()
             candidates.forEach { c ->
@@ -713,34 +1062,88 @@ object ScreenshotExtractionEngine {
 
         val symbol = resolveField("symbol", { it.symbol })
         val directionStr = resolveField("direction", { it.direction })
-        val direction = directionStr?.let { TradeDirection.fromString(it) }
+        var direction = directionStr?.let { TradeDirection.fromString(it) }
         val entryPrice = resolveField("entry_price", { it.entryPrice }, { formatNum(it) }, priceEq)
         val stopLoss = resolveField("stop_loss", { it.stopLoss }, { formatNum(it) }, priceEq)
         val takeProfit = resolveField("take_profit", { it.takeProfit }, { formatNum(it) }, priceEq)
         val exitPrice = resolveField("exit_price", { it.exitPrice }, { formatNum(it) }, priceEq)
         val positionSize = resolveField("position_size", { it.positionSize }, { formatNum(it) }, { a, b -> abs(a - b) < 0.0001 })
+        val exitLotSize = resolveField("exit_lot_size", { it.exitLotSize }, { formatNum(it) }, { a, b -> abs(a - b) < 0.0001 })
+        val remainingSize = resolveField("remaining_position_size", { it.remainingPositionSize }, { formatNum(it) }, { a, b -> abs(a - b) < 0.0001 })
+        val riskAmount = resolveField("risk_amount", { it.riskAmount }, { formatNum(it) }, priceEq)
         val riskPercent = resolveField("risk_percent", { it.riskPercent }, { "${formatNum(it)}%" }, priceEq)
         val extractedRR = resolveField("risk_reward_ratio", { it.riskRewardRatio }, { "1:${formatNum(it)}" }, priceEq)
+        val targetRMultiple = resolveField("target_r_multiple", { it.targetRMultiple }, { "${formatNum(it)}R" }, priceEq)
         val profitLoss = resolveField("profit_loss", { it.profitLoss }, { formatNum(it) }, priceEq)
+        val grossPnl = resolveField("gross_pnl", { it.grossPnl }, { formatNum(it) }, priceEq)
+        val commission = resolveField("commission", { it.commission }, { formatNum(it) }, priceEq)
+        val swap = resolveField("swap", { it.swap }, { formatNum(it) }, priceEq)
+        val otherCosts = resolveField("other_costs", { it.otherCosts }, { formatNum(it) }, priceEq)
+        val netPnl = resolveField("net_pnl", { it.netPnl }, { formatNum(it) }, priceEq)
         val extractedRealizedR = resolveField("realized_r", { it.realizedR }, { "${formatNum(it)}R" }, priceEq)
         val tradeDate = resolveField("trade_date", { it.tradeDate })
+        val exitDate = resolveField("exit_date", { it.exitDate }) ?: tradeDate
         val entryTime = resolveField("entry_time", { it.entryTime })
         val exitTime = resolveField("exit_time", { it.exitTime })
         val timeframe = resolveField("timeframe", { it.timeframe })
+        val chartTimezone = resolveField("chart_timezone", { it.chartTimezone })
+
+        // Deterministic TradingView Geometry Cross-Validation
+        if (entryPrice != null && stopLoss != null && takeProfit != null) {
+            val impliesBuy = stopLoss < entryPrice && takeProfit > entryPrice
+            val impliesSell = takeProfit < entryPrice && stopLoss > entryPrice
+            if (direction == null && (impliesBuy || impliesSell)) {
+                direction = if (impliesBuy) TradeDirection.BUY else TradeDirection.SELL
+                fieldSources["direction"] = FieldSource.CALCULATED
+                fieldEvidence["direction"] = listOf("Derived from price geometry (Entry ${formatNum(entryPrice)}, SL ${formatNum(stopLoss)}, TP ${formatNum(takeProfit)})")
+            } else if (direction == TradeDirection.BUY && impliesSell) {
+                fieldSources["direction"] = FieldSource.CONFLICTING
+                conflicts.add(
+                    FieldConflict(
+                        fieldName = "direction",
+                        displayLabel = "Direction vs Price Geometry",
+                        distinctValues = listOf("BUY", "SELL (TP < Entry < SL)"),
+                        detail = "Extracted direction BUY contradicts price levels (TP ${formatNum(takeProfit)} < Entry ${formatNum(entryPrice)} < SL ${formatNum(stopLoss)}). Please verify.",
+                    )
+                )
+            } else if (direction == TradeDirection.SELL && impliesBuy) {
+                fieldSources["direction"] = FieldSource.CONFLICTING
+                conflicts.add(
+                    FieldConflict(
+                        fieldName = "direction",
+                        displayLabel = "Direction vs Price Geometry",
+                        distinctValues = listOf("SELL", "BUY (SL < Entry < TP)"),
+                        detail = "Extracted direction SELL contradicts price levels (SL ${formatNum(stopLoss)} < Entry ${formatNum(entryPrice)} < TP ${formatNum(takeProfit)}). Please verify.",
+                    )
+                )
+            }
+        }
 
         val setupQuality = resolveField("setup_quality", { it.setupQuality })
         val strategyName = resolveField("strategy_name", { it.strategyName })
+        val entryReason = resolveField("entry_reason", { it.entryReason })
+        val exitReason = resolveField("exit_reason", { it.exitReason })
+        val marketConditions = resolveField("market_conditions", { it.marketConditions })
         val emotionalState = resolveField("emotional_state", { it.emotionalState })
-        val mistakes = extractions.mapNotNull { it.tradeMistakes?.takeIf { s -> s.isNotBlank() } }
+        val stopLossMovedToBe = sanitizedExtractions.any { it.stopLossMovedToBe == true }
+        val breakEvenSlPrice = sanitizedExtractions.firstNotNullOfOrNull { it.breakEvenSlPrice }
+        val trailingStopLoss = sanitizedExtractions.firstNotNullOfOrNull { it.trailingStopLoss }
+
+        val mistakes = sanitizedExtractions.mapNotNull { it.tradeMistakes?.takeIf { s -> s.isNotBlank() } }
             .distinct()
             .joinToString("; ")
             .takeIf { it.isNotBlank() }
-        val notes = extractions.mapNotNull { it.tradeNotes?.takeIf { s -> s.isNotBlank() } }
+        val notes = sanitizedExtractions.mapNotNull { it.tradeNotes?.takeIf { s -> s.isNotBlank() } }
             .distinct()
             .joinToString("\n")
             .takeIf { it.isNotBlank() }
-        val visibleLevels = extractions.flatMap { it.visiblePriceLevels }.distinct()
-        val chartMarkers = extractions.flatMap { it.chartMarkers }.distinct()
+        val visibleLevels = sanitizedExtractions.flatMap { it.visiblePriceLevels }.distinct()
+        val chartMarkers = sanitizedExtractions.flatMap { it.chartMarkers }.distinct()
+
+        // Timezone verification (Part 9): check if detected timezone is IST (UTC+5:30 / Asia/Kolkata / IST)
+        val tzUpper = chartTimezone?.uppercase(Locale.US).orEmpty()
+        val isExplicitIst = tzUpper.contains("IST") || tzUpper.contains("KOLKATA") || tzUpper.contains("+5:30") || tzUpper.contains("+05:30")
+        val needsTzConfirm = (entryTime != null || exitTime != null) && !isExplicitIst && chartTimezone != null
 
         // Session: visually extracted if present, else calculated from IST entry time (tagged CALCULATED)
         var sessionCode = resolveField("session", { it.session })
@@ -749,12 +1152,12 @@ object ScreenshotExtractionEngine {
             if (parsedEntry != null) {
                 sessionCode = IstTimeEngine.detectSessionForIstMinute(parsedEntry.minuteOfDay, settings).code
                 fieldSources["session"] = FieldSource.CALCULATED
-                fieldEvidence["session"] = listOf("Calculated from IST entry time (${IstTimeEngine.formatStoredTime12Hour(entryTime)})")
+                fieldEvidence["session"] = listOf("Calculated from IST entry time (${IstTimeEngine.formatTime24Hour(entryTime)} IST)")
             }
         }
 
-        // Preserve any raw model-reported conflict strings
-        extractions.forEach { ext ->
+        // Preserve any raw model-reported or Pass 1/Pass 2 conflict strings
+        sanitizedExtractions.forEach { ext ->
             ext.conflicts.forEach { msg ->
                 if (conflicts.none { it.detail == msg }) {
                     conflicts.add(
@@ -771,7 +1174,7 @@ object ScreenshotExtractionEngine {
 
         // Combine extracted partial exits across screenshots (deduplicating exact repeats)
         val combinedPartials = mutableListOf<ExtractedPartialExit>()
-        extractions.flatMap { it.partialExits }.forEach { pe ->
+        sanitizedExtractions.flatMap { it.partialExits }.forEach { pe ->
             val exists = combinedPartials.any {
                 it.exitPrice == pe.exitPrice &&
                     it.closedVolume == pe.closedVolume &&
@@ -781,6 +1184,14 @@ object ScreenshotExtractionEngine {
         }
 
         // Derived calculated fields — explicitly separated from visually extracted data
+        val calculatedInitialRiskDistance = if (entryPrice != null && stopLoss != null) {
+            abs(entryPrice - stopLoss).takeIf { it > 0.0001 }
+        } else null
+        if (calculatedInitialRiskDistance != null) {
+            fieldSources["initial_risk_distance"] = FieldSource.CALCULATED
+            fieldEvidence["initial_risk_distance"] = listOf("|Entry ${formatNum(entryPrice!!)} - SL ${formatNum(stopLoss!!)}| = ${formatNum(calculatedInitialRiskDistance)}")
+        }
+
         val calculatedPlannedRR = if (entryPrice != null && stopLoss != null && takeProfit != null && direction != null) {
             val riskDist = abs(entryPrice - stopLoss)
             val rewardDist = when (direction) {
@@ -789,6 +1200,10 @@ object ScreenshotExtractionEngine {
             }
             if (riskDist > 0.0001 && rewardDist > 0.0) rewardDist / riskDist else null
         } else null
+        if (extractedRR == null && calculatedPlannedRR != null) {
+            fieldSources["risk_reward_ratio"] = FieldSource.CALCULATED
+            fieldEvidence["risk_reward_ratio"] = listOf("Calculated from Entry, Stop Loss, and Take Profit")
+        }
 
         val calculatedRealizedR = if (entryPrice != null && stopLoss != null && exitPrice != null && direction != null) {
             PartialExitEngine.computeIndividualExitR(direction, entryPrice, stopLoss, exitPrice)
@@ -801,7 +1216,7 @@ object ScreenshotExtractionEngine {
 
         val calculatedDurationSeconds = if (tradeDate != null && entryTime != null && exitTime != null) {
             val e = IstTimeEngine.parseIstDateTime(tradeDate, entryTime)
-            val x = IstTimeEngine.parseIstDateTime(tradeDate, exitTime)
+            val x = IstTimeEngine.parseIstDateTime(exitDate ?: tradeDate, exitTime)
             if (e != null && x != null && x.epochMillis >= e.epochMillis) {
                 IstTimeEngine.calculateHoldingDurationSeconds(e.epochMillis, x.epochMillis)
             } else null
@@ -819,6 +1234,28 @@ object ScreenshotExtractionEngine {
             existingTrades = existingTrades,
         )
 
+        // Build immutable ExtractionRecord audit items for Room storage
+        val extractedCnt = fieldSources.values.count { it == FieldSource.VISUALLY_EXTRACTED }
+        val calcCnt = fieldSources.values.count { it == FieldSource.CALCULATED }
+        val auditRecords = sanitizedExtractions
+            .filter { it.rawJsonPayload.isNotBlank() }
+            .map { ext ->
+                ExtractionRecord(
+                    id = UUID.randomUUID().toString(),
+                    screenshotId = screenshots.getOrNull(ext.screenshotIndex)?.id.orEmpty(),
+                    modelUsed = ext.modelUsed,
+                    passCount = ext.passCount,
+                    rawJsonPayload = ext.rawJsonPayload,
+                    extractedFieldsCount = extractedCnt,
+                    calculatedFieldsCount = calcCnt,
+                    missingFieldsCount = missingFields.size,
+                    conflictCount = conflicts.size,
+                    createdAtMillis = System.currentTimeMillis(),
+                )
+            }
+
+        val maxPasses = sanitizedExtractions.maxOfOrNull { it.passCount } ?: 1
+
         return ScreenshotReviewDraft(
             screenshots = screenshots,
             targetExistingTradeId = targetExistingTradeId,
@@ -830,22 +1267,41 @@ object ScreenshotExtractionEngine {
             takeProfit = takeProfit,
             exitPrice = exitPrice,
             positionSize = positionSize,
+            exitLotSize = exitLotSize,
+            remainingPositionSize = remainingSize,
+            riskAmount = riskAmount,
             riskPercent = riskPercent,
             extractedRiskReward = extractedRR,
-            profitLoss = profitLoss,
+            targetRMultiple = targetRMultiple ?: calculatedPlannedRR,
+            profitLoss = profitLoss ?: netPnl ?: grossPnl,
+            grossPnl = grossPnl ?: profitLoss,
+            commission = commission,
+            swap = swap,
+            otherCosts = otherCosts,
+            netPnl = netPnl,
             extractedRealizedR = extractedRealizedR,
             tradeDateIst = tradeDate,
             entryTimeIst = entryTime,
-            exitDateIst = tradeDate,
+            exitDateIst = exitDate,
             exitTimeIst = exitTime,
             sessionCode = sessionCode,
+            chartTimezoneDetected = chartTimezone,
+            needsTimezoneConfirmation = needsTzConfirm,
+            isSetupOnlyScreenshot = allSetupOnly,
+            stopLossMovedToBe = stopLossMovedToBe,
+            breakEvenSlPrice = breakEvenSlPrice,
+            trailingStopLoss = trailingStopLoss,
             setupQuality = setupQuality,
             strategyName = strategyName,
+            entryReason = entryReason,
+            exitReason = exitReason,
+            marketConditions = marketConditions,
             mistakes = mistakes,
             emotionalState = emotionalState,
             notes = notes,
             visiblePriceLevels = visibleLevels,
             chartMarkers = chartMarkers,
+            calculatedInitialRiskDistance = calculatedInitialRiskDistance,
             calculatedPlannedRR = calculatedPlannedRR,
             calculatedRealizedR = calculatedRealizedR,
             calculatedDurationSeconds = calculatedDurationSeconds,
@@ -857,15 +1313,12 @@ object ScreenshotExtractionEngine {
             uncertainFields = uncertainFields,
             conflicts = conflicts,
             duplicateMatches = duplicates,
+            rawExtractionRecords = auditRecords,
+            extractionPassCount = maxPasses,
             aiEngineMode = AiEngineMode.LIVE_GEMINI_VISION,
         )
     }
 
-    /**
-     * Detects potential duplicate trades before saving:
-     * 1. Exact SHA-256 hash match on any attached screenshot.
-     * 2. Matching trade metadata (same IST date, direction, and entry price within 0.05 tolerance).
-     */
     fun detectPotentialDuplicates(
         screenshots: List<TradeScreenshot>,
         symbol: String?,
@@ -887,7 +1340,7 @@ object ScreenshotExtractionEngine {
                 if (matchedShot != null) {
                     matches[trade.id] = DuplicateTradeMatch(
                         existingTrade = trade,
-                        reason = "Identical screenshot image already attached to ${trade.tradeCode} (${trade.entryDateIst})",
+                        reason = "Identical screenshot image already attached to ${trade.tradeCode} (${IstTimeEngine.formatDateDdMmYyyy(trade.entryDateIst)})",
                         matchedByHash = true,
                     )
                     return@forEach
@@ -904,13 +1357,47 @@ object ScreenshotExtractionEngine {
                 if (sameSymbol && sameDate && sameDir && nearEntry && nearTime) {
                     matches[trade.id] = DuplicateTradeMatch(
                         existingTrade = trade,
-                        reason = "Matches ${trade.tradeCode}: same date ($tradeDateIst), ${direction.label}, and entry price (${formatNum(entryPrice)})",
+                        reason = "Matches ${trade.tradeCode}: same date (${IstTimeEngine.formatDateDdMmYyyy(tradeDateIst)}), ${direction.label}, and entry price (${formatNum(entryPrice)})",
                         matchedByHash = false,
                     )
                 }
             }
         }
         return matches.values.toList()
+    }
+
+    private fun computeMissingFieldList(
+        symbol: String?,
+        direction: String?,
+        entryPrice: Double?,
+        stopLoss: Double?,
+        takeProfit: Double?,
+        exitPrice: Double?,
+        tradeDate: String?,
+        entryTime: String?,
+        exitTime: String?,
+        positionSize: Double?,
+        riskPercent: Double?,
+        profitLoss: Double?,
+        realizedR: Double?,
+        session: String?,
+        timeframe: String?,
+    ): List<String> = buildList {
+        if (symbol == null) add("symbol")
+        if (direction == null) add("direction")
+        if (entryPrice == null) add("entry_price")
+        if (stopLoss == null) add("stop_loss")
+        if (takeProfit == null) add("take_profit")
+        if (exitPrice == null) add("exit_price")
+        if (tradeDate == null) add("trade_date")
+        if (entryTime == null) add("entry_time")
+        if (exitTime == null) add("exit_time")
+        if (positionSize == null) add("position_size")
+        if (riskPercent == null) add("risk_percent")
+        if (profitLoss == null) add("profit_loss")
+        if (realizedR == null) add("realized_r")
+        if (session == null) add("session")
+        if (timeframe == null) add("timeframe")
     }
 
     private fun cleanText(raw: Any?): String? {
@@ -926,6 +1413,11 @@ object ScreenshotExtractionEngine {
     private fun parseStrictPositiveDouble(raw: Any?): Double? {
         val value = parseStrictSignedDouble(raw) ?: return null
         return value.takeIf { it > 0.0 }
+    }
+
+    private fun parseStrictNonNegativeDouble(raw: Any?): Double? {
+        val value = parseStrictSignedDouble(raw) ?: return null
+        return value.takeIf { it >= 0.0 }
     }
 
     private fun parseStrictSignedDouble(raw: Any?): Double? {
@@ -951,7 +1443,9 @@ object ScreenshotExtractionEngine {
         return when {
             upper.contains("SETUP") || upper.contains("BEFORE") -> ScreenshotStage.SETUP
             upper.contains("ENTRY") -> ScreenshotStage.ENTRY
+            upper.contains("MANAGE") -> ScreenshotStage.MANAGEMENT
             upper.contains("PARTIAL") -> ScreenshotStage.PARTIAL_EXIT
+            upper.contains("FINAL_EXIT") -> ScreenshotStage.FINAL_EXIT
             upper.contains("RESULT") || upper.contains("EXIT") || upper.contains("FINAL") -> ScreenshotStage.RESULT
             else -> ScreenshotStage.UNKNOWN
         }
@@ -971,8 +1465,7 @@ object ScreenshotExtractionEngine {
         String.format(Locale.US, "%.2f", v)
 
     /**
-     * Lightweight, pure-Kotlin RFC-8259 JSON parser (no Android org.json stub dependency,
-     * works identically on JVM unit tests and Android runtime).
+     * Lightweight, pure-Kotlin RFC-8259 JSON parser (works identically on JVM unit tests and Android runtime).
      */
     private class PureJsonParser(private val src: String) {
         private var pos = 0
@@ -1068,7 +1561,8 @@ object ScreenshotExtractionEngine {
                             't' -> sb.append('\t')
                             'u' -> {
                                 if (pos + 4 > src.length) throw IllegalArgumentException("Invalid unicode escape")
-                                sb.append(src.substring(pos, pos + 4).toInt(16).toChar())
+                                val hex = src.substring(pos, pos + 4)
+                                sb.append(hex.toInt(16).toChar())
                                 pos += 4
                             }
                             else -> sb.append(esc)
@@ -1081,29 +1575,29 @@ object ScreenshotExtractionEngine {
         }
 
         private fun parseLiteral(expected: String, result: Any?): Any? {
-            if (!src.startsWith(expected, pos)) throw IllegalArgumentException("Expected '$expected' at $pos")
+            if (!src.startsWith(expected, pos)) {
+                throw IllegalArgumentException("Expected '$expected' at $pos")
+            }
             pos += expected.length
             return result
         }
 
-        private fun parseNumber(): Number {
+        private fun parseNumber(): Double {
             val start = pos
             if (src[pos] == '-') pos++
             while (pos < src.length && src[pos] in '0'..'9') pos++
-            var isFloat = false
             if (pos < src.length && src[pos] == '.') {
-                isFloat = true
                 pos++
                 while (pos < src.length && src[pos] in '0'..'9') pos++
             }
             if (pos < src.length && (src[pos] == 'e' || src[pos] == 'E')) {
-                isFloat = true
                 pos++
                 if (pos < src.length && (src[pos] == '+' || src[pos] == '-')) pos++
                 while (pos < src.length && src[pos] in '0'..'9') pos++
             }
             val numStr = src.substring(start, pos)
-            return if (isFloat) numStr.toDouble() else numStr.toLongOrNull() ?: numStr.toDouble()
+            return numStr.toDoubleOrNull()
+                ?: throw IllegalArgumentException("Invalid number '$numStr'")
         }
     }
 }

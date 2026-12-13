@@ -260,7 +260,11 @@ class GoldEdgeViewModel(
     }
 
     fun setStrategyFilter(strategyName: String?) {
-        _filter.value = _filter.value.copy(strategyName = strategyName)
+        _filter.value = _filter.value.copy(strategyId = null, strategyName = strategyName)
+    }
+
+    fun setStrategyIdFilter(strategyId: String?, strategyName: String?) {
+        _filter.value = _filter.value.copy(strategyId = strategyId, strategyName = strategyName)
     }
 
     fun setDirectionFilter(direction: TradeDirection?) {
@@ -799,7 +803,7 @@ class GoldEdgeViewModel(
             result.fold(
                 onSuccess = { updated ->
                     showMessage(
-                        "Exits updated · Realized ${AnalyticsEngine.formatR(updated.rMultiple)} (${updated.lifecycleStatusEnum().label})"
+                        "Exits updated · ${updated.classificationEnum().shortBadge} · Realized ${AnalyticsEngine.formatR(updated.rMultiple)}"
                     )
                     onSuccess()
                 },

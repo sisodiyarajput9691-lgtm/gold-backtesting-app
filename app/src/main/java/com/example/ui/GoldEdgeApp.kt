@@ -400,8 +400,8 @@ private fun GoldEdgeShell() {
                         bundle = bundle,
                         onSaveStrategy = { vm.saveStrategy(it) },
                         onDeleteStrategy = vm::deleteStrategy,
-                        onFilterByStrategy = { name ->
-                            vm.setStrategyFilter(name)
+                        onFilterByStrategy = { stratId, stratName ->
+                            vm.setStrategyIdFilter(stratId, stratName)
                             navigateTo(GoldEdgeDestination.DASHBOARD)
                         },
                     )

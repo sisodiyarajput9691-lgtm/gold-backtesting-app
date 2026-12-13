@@ -1,5 +1,7 @@
 package com.example.model
 
+import kotlin.math.abs
+
 enum class TradeDirection(val label: String) {
     BUY("BUY"),
     SELL("SELL");
@@ -28,6 +30,60 @@ enum class TradeStatus(val label: String) {
     }
 }
 
+/**
+ * 9-category institutional trade classification supporting User's Partial Profit + Break Even rule,
+ * multi-leg partial management, open positions, and honest unknown states.
+ */
+enum class TradeClassification(
+    val label: String,
+    val shortBadge: String,
+) {
+    WIN("Win", "WIN"),
+    LOSS("Loss", "LOSS"),
+    BREAK_EVEN("Break Even", "BREAK EVEN"),
+    PARTIAL_PROFIT_BREAK_EVEN("Partial Profit + Break Even", "PARTIAL + BE"),
+    PARTIAL_PROFIT_WIN("Partial Profit + Win", "PARTIAL + WIN"),
+    PARTIAL_PROFIT_LOSS("Partial Profit + Loss", "PARTIAL + LOSS"),
+    PARTIAL_LOSS("Partial Loss", "PARTIAL LOSS"),
+    OPEN("Open", "OPEN"),
+    UNKNOWN("Unknown", "UNKNOWN");
+
+    fun isBreakEvenCategory(): Boolean =
+        this == BREAK_EVEN || this == PARTIAL_PROFIT_BREAK_EVEN
+
+    fun isResolvedClosed(): Boolean =
+        this != OPEN && this != UNKNOWN
+
+    fun strategyBucket(): TradeStatus? = when (this) {
+        WIN, PARTIAL_PROFIT_WIN -> TradeStatus.WIN
+        LOSS, PARTIAL_PROFIT_LOSS, PARTIAL_LOSS -> TradeStatus.LOSS
+        BREAK_EVEN, PARTIAL_PROFIT_BREAK_EVEN -> TradeStatus.BREAKEVEN
+        OPEN, UNKNOWN -> null
+    }
+
+    companion object {
+        fun fromString(raw: String?): TradeClassification? {
+            if (raw.isNullOrBlank()) return null
+            val cleaned = raw.trim().uppercase()
+                .replace("+", "_")
+                .replace(" ", "_")
+                .replace("__", "_")
+            return when (cleaned) {
+                "WIN" -> WIN
+                "LOSS" -> LOSS
+                "BREAK_EVEN", "BREAKEVEN", "BE" -> BREAK_EVEN
+                "PARTIAL_PROFIT_BREAK_EVEN", "PARTIAL_PROFIT_BE", "PARTIAL_BE" -> PARTIAL_PROFIT_BREAK_EVEN
+                "PARTIAL_PROFIT_WIN" -> PARTIAL_PROFIT_WIN
+                "PARTIAL_PROFIT_LOSS" -> PARTIAL_PROFIT_LOSS
+                "PARTIAL_LOSS" -> PARTIAL_LOSS
+                "OPEN" -> OPEN
+                "UNKNOWN" -> UNKNOWN
+                else -> entries.firstOrNull { it.name == cleaned }
+            }
+        }
+    }
+}
+
 enum class TradeLifecycleStatus(val label: String) {
     OPEN("Open"),
     PARTIALLY_CLOSED("Partially Closed"),
@@ -43,16 +99,26 @@ enum class TradeLifecycleStatus(val label: String) {
 }
 
 enum class ScreenshotStage(val label: String) {
-    SETUP("Setup"),
-    ENTRY("Entry Confirmation"),
-    PARTIAL_EXIT("Partial Exit"),
-    RESULT("Final Result"),
+    SETUP("Setup Screenshot"),
+    ENTRY("Entry Screenshot"),
+    MANAGEMENT("Management Screenshot"),
+    PARTIAL_EXIT("Partial Exit Screenshot"),
+    FINAL_EXIT("Final Exit Screenshot"),
+    RESULT("Result Screenshot"),
     UNKNOWN("Unclassified");
 
     companion object {
         fun fromString(raw: String?): ScreenshotStage {
             val cleaned = raw?.trim()?.uppercase()?.replace(" ", "_") ?: ""
-            return entries.firstOrNull { it.name == cleaned } ?: SETUP
+            return when {
+                cleaned == "SETUP" || cleaned.contains("SETUP") -> SETUP
+                cleaned == "ENTRY" || cleaned.contains("ENTRY") -> ENTRY
+                cleaned == "MANAGEMENT" || cleaned.contains("MANAGE") -> MANAGEMENT
+                cleaned == "PARTIAL_EXIT" || cleaned.contains("PARTIAL") -> PARTIAL_EXIT
+                cleaned == "FINAL_EXIT" || cleaned.contains("FINAL_EXIT") -> FINAL_EXIT
+                cleaned == "RESULT" || cleaned.contains("RESULT") -> RESULT
+                else -> entries.firstOrNull { it.name == cleaned } ?: SETUP
+            }
         }
     }
 }
@@ -130,7 +196,7 @@ enum class TradeSortOption(val label: String) {
 
 /**
  * Individual exit transaction belonging to a single Trade lifecycle.
- * Supports multiple partial exits with independent exit prices, closed volumes, and R contributions.
+ * Supports multiple partial exits with independent exit prices, closed volumes, BE flags, and R contributions.
  */
 data class TradeExit(
     val id: String = "",
@@ -145,8 +211,10 @@ data class TradeExit(
     val individualExitR: Double = 0.0,    // R multiple of this leg relative to original initial risk
     val weightedRContribution: Double = 0.0, // closedFraction * individualExitR
     val realizedPnl: Double = 0.0,
-    val exitReason: String = "",          // e.g., "1:1 Partial", "TP Hit", "SL Hit", "Moved to BE", "Manual Close"
+    val exitReason: String = "",          // e.g., "1:1 Partial", "TP Hit", "SL Hit", "BE SL Hit", "Manual Close"
     val auditNote: String = "",           // Audit trail for manual adjustments
+    val isBreakEvenExit: Boolean = false, // True when this leg closed at Break Even Stop Loss
+    val exitType: String = "",            // PARTIAL_PROFIT, BREAK_EVEN_SL, TAKE_PROFIT, STOP_LOSS, TRAILING_SL, MANUAL
     val createdAtMillis: Long = 0L,
 )
 
@@ -169,6 +237,34 @@ data class TradeScreenshot(
     fun stageEnum(): ScreenshotStage = ScreenshotStage.fromString(stage)
 }
 
+/**
+ * Immutable audit record preserving the original raw AI extraction payload for a trade.
+ */
+data class ExtractionRecord(
+    val id: String = "",
+    val tradeId: String = "",
+    val screenshotId: String = "",
+    val modelUsed: String = "",
+    val passCount: Int = 1,
+    val rawJsonPayload: String = "",
+    val extractedFieldsCount: Int = 0,
+    val calculatedFieldsCount: Int = 0,
+    val missingFieldsCount: Int = 0,
+    val conflictCount: Int = 0,
+    val createdAtMillis: Long = 0L,
+)
+
+/**
+ * Structured trade note entry (entry analysis, management note, post-trade review).
+ */
+data class TradeNoteItem(
+    val id: String = "",
+    val tradeId: String = "",
+    val category: String = "GENERAL", // GENERAL, ENTRY, MANAGEMENT, EXIT, PSYCHOLOGY
+    val content: String = "",
+    val createdAtMillis: Long = 0L,
+)
+
 data class Trade(
     val id: String = "",
     val tradeCode: String = "",
@@ -180,6 +276,7 @@ data class Trade(
     val direction: String = TradeDirection.BUY.name,
     val status: String = TradeStatus.WIN.name,
     val lifecycleStatus: String = TradeLifecycleStatus.CLOSED.name,
+    val tradeClassification: String = "",
     val entryEpochMillis: Long = 0L,
     val exitEpochMillis: Long = 0L,
     val entryDateIst: String = "",
@@ -193,18 +290,29 @@ data class Trade(
     val stopLoss: Double? = null,
     val takeProfit: Double? = null,
     val initialPositionSize: Double = 1.0,
+    val stopLossMovedToBe: Boolean = false,
+    val breakEvenSlPrice: Double? = null,
+    val trailingStopLoss: Double? = null,
     val mfe: Double? = null,
     val mae: Double? = null,
     val riskAmount: Double = 0.0,
     val riskPercent: Double = 1.0,
     val rewardAmount: Double = 0.0,
-    val actualPnl: Double = 0.0,
-    val rMultiple: Double = 0.0,
+    val actualPnl: Double = 0.0,          // Net realized P&L (kept for backwards compatibility)
+    val grossRealizedPnl: Double? = null, // Sum of leg P&Ls before commission/swap/other costs
+    val commission: Double = 0.0,
+    val swap: Double = 0.0,
+    val otherCosts: Double = 0.0,
+    val netRealizedPnl: Double? = null,   // grossRealizedPnl - commission - swap - otherCosts
+    val rMultiple: Double = 0.0,          // Gross realized R-multiple
+    val netRMultiple: Double? = null,     // Net realized R-multiple after trading costs
     val plannedRR: Double = 0.0,
     val realizedRR: Double = 0.0,
     val sessionName: String = SessionKey.LONDON.code,
     val entryReason: String = "",
     val exitReason: String = "",
+    val marketConditions: String = "",
+    val screenshotTimezoneConfirmed: Boolean = true,
     val notes: String = "",
     val mistakes: String = "",
     val tradeQuality: String = "A",       // A+, A, B, C
@@ -214,13 +322,44 @@ data class Trade(
     val tags: List<String> = emptyList(),
     val exits: List<TradeExit> = emptyList(),
     val screenshots: List<TradeScreenshot> = emptyList(),
+    val extractionRecords: List<ExtractionRecord> = emptyList(),
+    val tradeNoteItems: List<TradeNoteItem> = emptyList(),
     val createdAtMillis: Long = 0L,
     val updatedAtMillis: Long = 0L,
 ) {
     fun directionEnum(): TradeDirection = TradeDirection.fromString(direction)
     fun statusEnum(): TradeStatus = TradeStatus.fromString(status)
     fun lifecycleStatusEnum(): TradeLifecycleStatus = TradeLifecycleStatus.fromString(lifecycleStatus)
+
+    fun classificationEnum(): TradeClassification {
+        TradeClassification.fromString(tradeClassification)?.let { return it }
+        if (lifecycleStatusEnum() == TradeLifecycleStatus.OPEN ||
+            lifecycleStatusEnum() == TradeLifecycleStatus.PARTIALLY_CLOSED
+        ) {
+            return TradeClassification.OPEN
+        }
+        return when (statusEnum()) {
+            TradeStatus.WIN -> TradeClassification.WIN
+            TradeStatus.LOSS -> TradeClassification.LOSS
+            TradeStatus.BREAKEVEN -> TradeClassification.BREAK_EVEN
+        }
+    }
+
+    fun isOpenOrUnknown(): Boolean = !classificationEnum().isResolvedClosed()
+
+    fun totalTradingCosts(): Double = commission + swap + otherCosts
+
+    fun effectiveGrossPnl(): Double = grossRealizedPnl ?: (actualPnl + totalTradingCosts())
+
+    fun effectiveNetPnl(): Double = netRealizedPnl ?: actualPnl
+
+    fun effectiveNetR(): Double = netRMultiple ?: rMultiple
+
+    fun effectiveInitialRiskDistance(): Double? =
+        stopLoss?.let { abs(entryPrice - it) }?.takeIf { it > 0.0 }
+
     fun hasPartialExits(): Boolean = exits.size > 1 || lifecycleStatusEnum() == TradeLifecycleStatus.PARTIALLY_CLOSED
+
     fun allScreenshotPaths(): List<String> {
         val fromList = screenshots.mapNotNull { it.localPath.takeIf { p -> p.isNotBlank() } }
         return if (fromList.isNotEmpty()) fromList
@@ -249,16 +388,16 @@ data class UserSettings(
     val defaultCurrency: String = "USD",
     val timezone: String = "Asia/Kolkata",
     val defaultRiskPercent: Double = 1.0,
-    val contractMultiplier: Double = 1.0,
-    val asiaStartMinute: Long = 210L,     // 03:30 AM IST
-    val asiaEndMinute: Long = 750L,       // 12:30 PM IST
-    val londonStartMinute: Long = 750L,   // 12:30 PM IST
-    val londonEndMinute: Long = 1110L,    // 06:30 PM IST
-    val newYorkStartMinute: Long = 1050L, // 05:30 PM IST
-    val newYorkEndMinute: Long = 180L,    // 03:00 AM IST (overnight wrap)
+    val contractMultiplier: Double = 100.0, // Standard XAUUSD 100 oz per 1.00 lot (configurable per broker)
+    val asiaStartMinute: Long = 210L,     // 03:30 IST
+    val asiaEndMinute: Long = 750L,       // 12:30 IST
+    val londonStartMinute: Long = 750L,   // 12:30 IST
+    val londonEndMinute: Long = 1110L,    // 18:30 IST
+    val newYorkStartMinute: Long = 1050L, // 17:30 IST
+    val newYorkEndMinute: Long = 180L,    // 03:00 IST (overnight wrap)
     val customSessionName: String = "London-NY Overlap",
-    val customStartMinute: Long = 1050L,  // 05:30 PM IST
-    val customEndMinute: Long = 1290L,    // 09:30 PM IST
+    val customStartMinute: Long = 1050L,  // 17:30 IST
+    val customEndMinute: Long = 1290L,    // 21:30 IST
     val timeBucketMode: String = TimeBucketMode.HOURLY.name,
     val customIntervalMinutes: Long = 60L,
     val breakevenMode: String = BreakevenMode.IGNORE.name,

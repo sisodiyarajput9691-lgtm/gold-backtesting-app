@@ -6,6 +6,7 @@ import com.example.model.SessionKey
 import com.example.model.Strategy
 import com.example.model.TimeBucketMode
 import com.example.model.Trade
+import com.example.model.TradeClassification
 import com.example.model.TradeDirection
 import com.example.model.TradeSortOption
 import com.example.model.TradeStatus
@@ -25,6 +26,7 @@ object AnalyticsEngine {
         val dateRange: DateRangeFilter = DateRangeFilter.ALL_TIME,
         val customStartDateIst: String = "",
         val customEndDateIst: String = "",
+        val strategyId: String? = null,   // Strict strategyId isolation when specified
         val strategyName: String? = null, // null = All Strategies
         val direction: TradeDirection? = null, // null = All Directions
         val sessionFilter: String? = null,
@@ -36,15 +38,20 @@ object AnalyticsEngine {
         val totalTrades: Int = 0,
         val winningTrades: Int = 0,
         val losingTrades: Int = 0,
-        val breakevenTrades: Int = 0,
+        val breakevenTrades: Int = 0,          // Total BE including PARTIAL_PROFIT_BREAK_EVEN
+        val partialProfitBeTrades: Int = 0,    // Subset of breakevenTrades that booked partial profit then hit BE SL
+        val openTradesCount: Int = 0,
         val resolvedDenominator: Int = 0,
         val hasResolvedWinLoss: Boolean = false,
         val denominatorLabel: String = "Non-Breakeven Trades (W + L)",
         val winRate: Double = 0.0,
         val lossRate: Double = 0.0,
+        val breakevenRate: Double = 0.0,
         val netProfit: Double = 0.0,
         val grossProfit: Double = 0.0,
         val grossLossAbs: Double = 0.0,
+        val totalTradingCosts: Double = 0.0,
+        val grossRealizedPnlTotal: Double = 0.0,
         val profitFactor: Double? = null, // null when 0 losses & >0 wins (infinite) or 0 trades
         val profitFactorInfinite: Boolean = false,
         val averageWin: Double = 0.0,
@@ -53,6 +60,7 @@ object AnalyticsEngine {
         val averageRMultiple: Double = 0.0,
         val averageWinningR: Double = 0.0,
         val averageLosingR: Double = 0.0,
+        val averagePlannedRR: Double = 0.0,
         val realizedRiskReward: Double = 0.0,
         val expectancyR: Double = 0.0,
         val expectancyDollar: Double = 0.0,
@@ -263,23 +271,61 @@ object AnalyticsEngine {
         val worstMonth: MonthlySummary?,
     )
 
+    data class YearlySummary(
+        val year: String,
+        val totalTrades: Int,
+        val wins: Int,
+        val losses: Int,
+        val breakevens: Int,
+        val winRate: Double,
+        val netPnl: Double,
+        val netR: Double,
+    )
+
+    /**
+     * Complete 25-metric strictly isolated strategy performance report (Part 8).
+     */
     data class StrategyPerformance(
         val strategyId: String,
         val strategyName: String,
         val description: String,
         val setupRules: String,
+        val exitRules: String = "",
         val riskParameters: String,
         val totalTrades: Int,
+        val winningTrades: Int = 0,
+        val losingTrades: Int = 0,
+        val breakevenTrades: Int = 0,          // Includes both BREAK_EVEN and PARTIAL_PROFIT_BREAK_EVEN
+        val partialProfitBeTrades: Int = 0,    // Count of PARTIAL_PROFIT_BREAK_EVEN trades
+        val openTradesCount: Int = 0,
+        val resolvedDenominator: Int = 0,
+        val winRateDenominatorLabel: String = "Non-Breakeven Trades (W + L)",
         val winRate: Double,
+        val lossRate: Double = 0.0,
+        val breakevenRate: Double = 0.0,
+        val grossProfit: Double = 0.0,
+        val grossLossAbs: Double = 0.0,
+        val netProfit: Double,
+        val totalTradingCosts: Double = 0.0,
         val profitFactor: Double?,
         val profitFactorInfinite: Boolean,
-        val netProfit: Double,
+        val averageRMultiple: Double = 0.0,
+        val expectancyR: Double,
+        val expectancyDollar: Double = 0.0,
         val maxDrawdownDollar: Double,
         val maxDrawdownPercent: Double,
-        val expectancyR: Double,
+        val maxDrawdownR: Double = 0.0,
+        val maxWinningStreak: Int = 0,
+        val maxLosingStreak: Int = 0,
         val bestTradingDay: String,
+        val worstTradingDay: String = "—",
         val bestEntryHour: String,
         val bestSession: String,
+        val worstSession: String = "—",
+        val averageHoldingSeconds: Long = 0L,
+        val averageRiskReward: Double = 0.0,
+        val monthlyPerformance: List<MonthlySummary> = emptyList(),
+        val yearlyPerformance: List<YearlySummary> = emptyList(),
     )
 
     data class FullAnalyticsSnapshot(
@@ -327,7 +373,9 @@ object AnalyticsEngine {
             val tradeDate = effectiveEntryDateIst(trade)
             if (startDateBound != null && tradeDate < startDateBound) return@filter false
             if (endDateBound != null && tradeDate > endDateBound) return@filter false
-            if (!criteria.strategyName.isNullOrBlank() &&
+            if (!criteria.strategyId.isNullOrBlank()) {
+                if (trade.strategyId != criteria.strategyId) return@filter false
+            } else if (!criteria.strategyName.isNullOrBlank() &&
                 !trade.strategyName.equals(criteria.strategyName, ignoreCase = true)
             ) return@filter false
             if (criteria.direction != null && trade.directionEnum() != criteria.direction) return@filter false
@@ -461,30 +509,46 @@ object AnalyticsEngine {
             return DashboardMetrics(denominatorLabel = denomLabel)
         }
 
-        val winsList = chronological.filter { it.statusEnum() == TradeStatus.WIN }
-        val lossesList = chronological.filter { it.statusEnum() == TradeStatus.LOSS }
-        val beList = chronological.filter { it.statusEnum() == TradeStatus.BREAKEVEN }
+        val resolvedTrades = chronological.filter { !it.isOpenOrUnknown() }
+        val openCount = chronological.size - resolvedTrades.size
+
+        fun effectiveCategory(trade: Trade): TradeStatus = when {
+            trade.classificationEnum().isBreakEvenCategory() -> TradeStatus.BREAKEVEN
+            else -> trade.statusEnum()
+        }
+
+        val winsList = resolvedTrades.filter { effectiveCategory(it) == TradeStatus.WIN }
+        val lossesList = resolvedTrades.filter { effectiveCategory(it) == TradeStatus.LOSS }
+        val beList = resolvedTrades.filter { effectiveCategory(it) == TradeStatus.BREAKEVEN }
+        val partialBeCount = resolvedTrades.count { it.classificationEnum() == TradeClassification.PARTIAL_PROFIT_BREAK_EVEN }
 
         val wins = winsList.size
         val losses = lossesList.size
         val breakevens = beList.size
+        val resolvedTotal = resolvedTrades.size
         val denom = effectiveDenominator(wins, losses, breakevens, denomMode)
 
         val winRate = if (denom > 0) (wins.toDouble() / denom.toDouble()) * 100.0 else 0.0
         val lossRate = if (denom > 0) (losses.toDouble() / denom.toDouble()) * 100.0 else 0.0
+        val breakevenRate = if (resolvedTotal > 0) (breakevens.toDouble() / resolvedTotal.toDouble()) * 100.0 else 0.0
 
+        // Preserve realized financial profit & R from PARTIAL_PROFIT_BREAK_EVEN trades!
         val grossProfit = chronological.filter { it.actualPnl > 0.0 }.sumOf { it.actualPnl }
         val grossLossAbs = chronological.filter { it.actualPnl < 0.0 }.sumOf { abs(it.actualPnl) }
         val netProfit = grossProfit - grossLossAbs
+        val totalTradingCosts = chronological.sumOf { it.totalTradingCosts() }
+        val grossRealizedPnlTotal = chronological.sumOf { it.effectiveGrossPnl() }
         val (pf, pfInfinite) = computeProfitFactor(grossProfit, grossLossAbs)
 
         val avgWin = if (wins > 0) winsList.sumOf { it.actualPnl } / wins else 0.0
         val avgLoss = if (losses > 0) lossesList.sumOf { abs(it.actualPnl) } / losses else 0.0
         val realizedRR = if (avgLoss > 0.0) avgWin / avgLoss else 0.0
+        val plannedRRs = chronological.map { it.plannedRR }.filter { it > 0.0 }
+        val avgPlannedRR = if (plannedRRs.isNotEmpty()) plannedRRs.average() else 0.0
 
         val totalR = chronological.sumOf { it.rMultiple }
         val avgR = totalR / total.toDouble()
-        val expectancyR = if (denom > 0) totalR / denom.toDouble() else 0.0
+        val expectancyR = if (denom > 0) totalR / denom.toDouble() else if (total > 0) totalR / total.toDouble() else 0.0
         val expectancyDollar = netProfit / total.toDouble()
 
         val avgWinningR = if (wins > 0) winsList.sumOf { it.rMultiple } / wins else 0.0
@@ -519,14 +583,19 @@ object AnalyticsEngine {
             winningTrades = wins,
             losingTrades = losses,
             breakevenTrades = breakevens,
+            partialProfitBeTrades = partialBeCount,
+            openTradesCount = openCount,
             resolvedDenominator = denom,
             hasResolvedWinLoss = denom > 0,
             denominatorLabel = denomLabel,
             winRate = winRate,
             lossRate = lossRate,
+            breakevenRate = breakevenRate,
             netProfit = netProfit,
             grossProfit = grossProfit,
             grossLossAbs = grossLossAbs,
+            totalTradingCosts = totalTradingCosts,
+            grossRealizedPnlTotal = grossRealizedPnlTotal,
             profitFactor = pf,
             profitFactorInfinite = pfInfinite,
             averageWin = avgWin,
@@ -535,6 +604,7 @@ object AnalyticsEngine {
             averageRMultiple = avgR,
             averageWinningR = avgWinningR,
             averageLosingR = avgLosingR,
+            averagePlannedRR = avgPlannedRR,
             realizedRiskReward = realizedRR,
             expectancyR = expectancyR,
             expectancyDollar = expectancyDollar,
@@ -1133,42 +1203,122 @@ object AnalyticsEngine {
         allTrades: List<Trade>,
         settings: UserSettings,
     ): List<StrategyPerformance> {
+        val knownIds = strategies.map { it.id }.filter { it.isNotBlank() }.toSet()
         val knownNames = strategies.map { it.name.lowercase(Locale.US) }.toSet()
-        val orphanNames = allTrades.map { it.strategyName }
-            .filter { it.isNotBlank() && it.lowercase(Locale.US) !in knownNames }
-            .distinct()
 
-        val combinedStrategies = strategies + orphanNames.map { orphan ->
+        // Discover implicit strategies ONLY for trades not linked to any known strategyId or name
+        val orphanPairs = allTrades
+            .filter { trade ->
+                val matchedById = trade.strategyId.isNotBlank() && trade.strategyId in knownIds
+                val matchedByLegacyName = trade.strategyId.isBlank() && trade.strategyName.lowercase(Locale.US) in knownNames
+                !matchedById && !matchedByLegacyName && (trade.strategyId.isNotBlank() || trade.strategyName.isNotBlank())
+            }
+            .map { trade ->
+                val resolvedId = trade.strategyId.ifBlank {
+                    "implicit_${trade.strategyName.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "_")}"
+                }
+                resolvedId to trade.strategyName.ifBlank { trade.strategyId }
+            }
+            .distinctBy { it.first }
+
+        val combinedStrategies = strategies + orphanPairs.map { (id, name) ->
             Strategy(
-                id = "implicit_${orphan.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "_")}",
-                name = orphan,
+                id = id,
+                name = name,
                 description = "Derived from logged trades",
             )
         }
 
+        val denomMode = settings.winRateDenominatorEnum()
+
         return combinedStrategies.map { strat ->
-            val stratTrades = allTrades.filter {
-                (strat.id.isNotBlank() && it.strategyId == strat.id) ||
-                    it.strategyName.equals(strat.name, ignoreCase = true)
+            // STRICT STRATEGY ISOLATION:
+            // If a trade has a strategyId, match ONLY by exact strategyId (never leak across strategies with similar names).
+            // Only fall back to strategyName for legacy trades whose strategyId is blank.
+            val stratTrades = allTrades.filter { trade ->
+                if (trade.strategyId.isNotBlank() && strat.id.isNotBlank()) {
+                    trade.strategyId == strat.id
+                } else if (trade.strategyId.isBlank()) {
+                    trade.strategyName.equals(strat.name, ignoreCase = true)
+                } else {
+                    false
+                }
             }
             val snap = computeFullAnalytics(stratTrades, settings, TimeBucketMode.HOURLY, 60)
+            val d = snap.dashboard
+
+            val yearlySummaries = snap.filteredTrades
+                .groupBy { effectiveEntryDateIst(it).take(4) }
+                .filterKeys { it.length == 4 }
+                .toSortedMap()
+                .map { (year, list) ->
+                    val resolved = list.filter { !it.isOpenOrUnknown() }
+                    val w = resolved.count {
+                        !it.classificationEnum().isBreakEvenCategory() && it.statusEnum() == TradeStatus.WIN
+                    }
+                    val l = resolved.count {
+                        !it.classificationEnum().isBreakEvenCategory() && it.statusEnum() == TradeStatus.LOSS
+                    }
+                    val be = resolved.count {
+                        it.classificationEnum().isBreakEvenCategory() || it.statusEnum() == TradeStatus.BREAKEVEN
+                    }
+                    val den = effectiveDenominator(w, l, be, denomMode)
+                    val wr = if (den > 0) (w.toDouble() / den) * 100.0 else 0.0
+                    YearlySummary(
+                        year = year,
+                        totalTrades = list.size,
+                        wins = w,
+                        losses = l,
+                        breakevens = be,
+                        winRate = wr,
+                        netPnl = list.sumOf { it.actualPnl },
+                        netR = list.sumOf { it.rMultiple },
+                    )
+                }
+
+            val avgRR = if (d.averagePlannedRR > 0.0) d.averagePlannedRR else d.realizedRiskReward
+
             StrategyPerformance(
                 strategyId = strat.id,
                 strategyName = strat.name,
                 description = strat.description,
                 setupRules = strat.setupRules,
+                exitRules = strat.exitRules,
                 riskParameters = strat.riskParameters,
-                totalTrades = snap.dashboard.totalTrades,
-                winRate = snap.dashboard.winRate,
-                profitFactor = snap.dashboard.profitFactor,
-                profitFactorInfinite = snap.dashboard.profitFactorInfinite,
-                netProfit = snap.dashboard.netProfit,
-                maxDrawdownDollar = snap.dashboard.maxDrawdownDollar,
-                maxDrawdownPercent = snap.dashboard.maxDrawdownPercent,
-                expectancyR = snap.dashboard.expectancyR,
+                totalTrades = d.totalTrades,
+                winningTrades = d.winningTrades,
+                losingTrades = d.losingTrades,
+                breakevenTrades = d.breakevenTrades,
+                partialProfitBeTrades = d.partialProfitBeTrades,
+                openTradesCount = d.openTradesCount,
+                resolvedDenominator = d.resolvedDenominator,
+                winRateDenominatorLabel = d.denominatorLabel,
+                winRate = d.winRate,
+                lossRate = d.lossRate,
+                breakevenRate = d.breakevenRate,
+                grossProfit = d.grossProfit,
+                grossLossAbs = d.grossLossAbs,
+                netProfit = d.netProfit,
+                totalTradingCosts = d.totalTradingCosts,
+                profitFactor = d.profitFactor,
+                profitFactorInfinite = d.profitFactorInfinite,
+                averageRMultiple = d.averageRMultiple,
+                expectancyR = d.expectancyR,
+                expectancyDollar = d.expectancyDollar,
+                maxDrawdownDollar = d.maxDrawdownDollar,
+                maxDrawdownPercent = d.maxDrawdownPercent,
+                maxDrawdownR = d.maxDrawdownR,
+                maxWinningStreak = snap.streakAnalysis.longestWinningStreak,
+                maxLosingStreak = snap.streakAnalysis.longestLosingStreak,
                 bestTradingDay = snap.weekdayAnalysis.bestPerformingDay?.dayName ?: "—",
+                worstTradingDay = snap.weekdayAnalysis.worstPerformingDay?.dayName ?: "—",
                 bestEntryHour = snap.timeAnalysis.mostProfitableEntry?.label ?: "—",
                 bestSession = snap.sessionAnalysis.bestSession?.displayName ?: "—",
+                worstSession = snap.sessionAnalysis.worstSession?.displayName ?: "—",
+                averageHoldingSeconds = snap.timeAnalysis.holdingStats.overallAvgSeconds,
+                averageRiskReward = avgRR,
+                monthlyPerformance = snap.calendarReport.monthlySummaries,
+                yearlyPerformance = yearlySummaries,
             )
         }
     }

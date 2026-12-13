@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -187,27 +188,43 @@ fun TradeDetailsScreen(
         }
 
         // Outcome & Lifecycle Summary Card
-        TerminalCard(borderColor = outcomeColor.copy(alpha = 0.45f)) {
+        val classification = trade.classificationEnum()
+        val (clsColor, clsContainer) = classificationColors(classification, tradingColors)
+        TerminalCard(borderColor = clsColor.copy(alpha = 0.45f)) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        StatusPill(trade.directionEnum().label, dirColor, dirContainer)
-                        StatusPill(trade.statusEnum().label.uppercase(Locale.US), outcomeColor, outcomeContainer)
+                    StatusPill(trade.directionEnum().label, dirColor, dirContainer)
+                    StatusPill(classification.shortBadge, clsColor, clsContainer)
+                    StatusPill(
+                        text = trade.lifecycleStatusEnum().label.uppercase(Locale.US),
+                        color = tradingColors.info,
+                        containerColor = tradingColors.info.copy(alpha = 0.16f),
+                    )
+                    if (trade.stopLossMovedToBe) {
                         StatusPill(
-                            text = trade.lifecycleStatusEnum().label.uppercase(Locale.US),
-                            color = tradingColors.info,
-                            containerColor = tradingColors.info.copy(alpha = 0.16f),
-                        )
-                        StatusPill(
-                            text = "Grade ${trade.tradeQuality}",
-                            color = tradingColors.gold,
+                            text = "SL @ BE",
+                            color = tradingColors.breakeven,
                             containerColor = tradingColors.goldContainer,
                         )
                     }
+                    if (trade.trailingStopLoss != null) {
+                        StatusPill(
+                            text = "TRAILING SL",
+                            color = tradingColors.info,
+                            containerColor = tradingColors.info.copy(alpha = 0.16f),
+                        )
+                    }
+                    StatusPill(
+                        text = "Grade ${trade.tradeQuality}",
+                        color = tradingColors.gold,
+                        containerColor = tradingColors.goldContainer,
+                    )
                 }
 
                 Row(
@@ -215,20 +232,34 @@ fun TradeDetailsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column {
-                        Text("Realized P&L", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Net Realized P&L", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
                             text = AnalyticsEngine.formatCurrency(trade.actualPnl, settings.defaultCurrency, showSign = true),
                             style = MaterialTheme.typography.headlineSmall.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold),
-                            color = outcomeColor,
+                            color = if (trade.actualPnl > 0.0) tradingColors.profit else if (trade.actualPnl < 0.0) tradingColors.loss else outcomeColor,
                         )
                     }
                     Column(horizontalAlignment = Alignment.End) {
-                        Text("Total Realized R", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Realized R (Gross / Net)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val costsTotal = trade.totalTradingCosts()
+                        val netRVal = if (costsTotal > 0.0) trade.effectiveNetR() else trade.rMultiple
                         Text(
-                            text = AnalyticsEngine.formatR(trade.rMultiple),
+                            text = if (costsTotal > 0.0) {
+                                "${AnalyticsEngine.formatR(trade.rMultiple)} / ${AnalyticsEngine.formatR(netRVal)}"
+                            } else {
+                                AnalyticsEngine.formatR(trade.rMultiple)
+                            },
                             style = MaterialTheme.typography.headlineSmall.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold),
-                            color = outcomeColor,
+                            color = if (trade.rMultiple > 0.0) tradingColors.profit else if (trade.rMultiple < 0.0) tradingColors.loss else outcomeColor,
                         )
+                    }
+                }
+
+                if (trade.totalTradingCosts() > 0.0) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        MetricMini("Gross P&L", AnalyticsEngine.formatCurrency(trade.effectiveGrossPnl(), settings.defaultCurrency, showSign = true))
+                        MetricMini("Costs", "-${AnalyticsEngine.formatCurrency(trade.totalTradingCosts(), settings.defaultCurrency)}")
+                        MetricMini("Comm/Swap", "${String.format(Locale.US, "%.2f", trade.commission)}/${String.format(Locale.US, "%.2f", trade.swap)}")
                     }
                 }
 
@@ -245,11 +276,13 @@ fun TradeDetailsScreen(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     MetricMini(
                         "Entry (IST)",
-                        "${trade.entryDateIst} ${IstTimeEngine.formatStoredTime12Hour(trade.entryTimeIst)}",
+                        "${IstTimeEngine.formatDateDdMmYyyy(trade.entryDateIst)} ${IstTimeEngine.formatTime24Hour(trade.entryTimeIst, trade.entryEpochMillis)}",
                     )
                     MetricMini(
                         "Exit (IST)",
-                        "${trade.exitDateIst} ${IstTimeEngine.formatStoredTime12Hour(trade.exitTimeIst)}",
+                        if (trade.exitEpochMillis > 0L) {
+                            "${IstTimeEngine.formatDateDdMmYyyy(trade.exitDateIst)} ${IstTimeEngine.formatTime24Hour(trade.exitTimeIst, trade.exitEpochMillis)}"
+                        } else "OPEN",
                     )
                 }
 
@@ -349,13 +382,21 @@ fun TradeDetailsScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = "Exit #${idx + 1} · ${String.format(Locale.US, "%.0f%%", ex.closedFraction * 100.0)} (${trimVol(ex.closedVolume)}) @ ${String.format(Locale.US, "%.2f", ex.exitPrice)}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        if (ex.isBreakEvenExit) {
+                                            StatusPill("BE SL", tradingColors.breakeven, tradingColors.goldContainer)
+                                        }
+                                    }
                                     Text(
-                                        text = "Exit #${idx + 1} · ${String.format(Locale.US, "%.0f%%", ex.closedFraction * 100.0)} (${trimVol(ex.closedVolume)}) @ ${String.format(Locale.US, "%.2f", ex.exitPrice)}",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    Text(
-                                        text = "${ex.exitDateIst} ${IstTimeEngine.formatStoredTime12Hour(ex.exitTimeIst)} IST · ${ex.exitReason.ifBlank { "Partial Exit" }}",
+                                        text = "${IstTimeEngine.formatDateDdMmYyyy(ex.exitDateIst)} ${IstTimeEngine.formatTime24Hour(ex.exitTimeIst, ex.exitEpochMillis)} IST · ${ex.exitReason.ifBlank { "Partial Exit" }}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -381,6 +422,8 @@ fun TradeDetailsScreen(
                                                         exitTimeIst = e.exitTimeIst,
                                                         explicitIndividualR = e.individualExitR,
                                                         explicitRealizedPnl = e.realizedPnl,
+                                                        exitType = e.exitType,
+                                                        isBreakEvenExit = e.isBreakEvenExit,
                                                         exitReason = e.exitReason,
                                                         auditNote = e.auditNote,
                                                     )
@@ -438,13 +481,15 @@ fun TradeDetailsScreen(
                         listOf(
                             ScreenshotStage.SETUP,
                             ScreenshotStage.ENTRY,
+                            ScreenshotStage.MANAGEMENT,
                             ScreenshotStage.PARTIAL_EXIT,
+                            ScreenshotStage.FINAL_EXIT,
                             ScreenshotStage.RESULT,
                         ).forEach { stage ->
                             FilterChip(
                                 selected = attachStage == stage,
                                 onClick = { attachStage = stage },
-                                label = { Text("Next: ${stage.label}", style = MaterialTheme.typography.labelSmall) },
+                                label = { Text("Next: ${stage.label.replace(" Screenshot", "")}", style = MaterialTheme.typography.labelSmall) },
                             )
                         }
                     }
@@ -556,6 +601,8 @@ fun TradeDetailsScreen(
                         exitTimeIst = ex.exitTimeIst,
                         explicitIndividualR = ex.individualExitR,
                         explicitRealizedPnl = ex.realizedPnl,
+                        exitType = ex.exitType,
+                        isBreakEvenExit = ex.isBreakEvenExit,
                         exitReason = ex.exitReason,
                         auditNote = ex.auditNote,
                     )
@@ -624,6 +671,7 @@ private fun AddPartialExitDialog(
     var exitDate by remember { mutableStateOf(trade.exitDateIst.ifBlank { trade.entryDateIst }) }
     var exitTime by remember { mutableStateOf(IstTimeEngine.formatStoredTime12Hour(trade.exitTimeIst)) }
     var exitReason by remember { mutableStateOf("1:1 Partial") }
+    var isBreakEvenExit by remember { mutableStateOf(false) }
     var auditNote by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var showDatePicker by remember { mutableStateOf(false) }
@@ -712,13 +760,39 @@ private fun AddPartialExitDialog(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    listOf("1:1 Partial", "TP Hit", "SL Hit", "Moved to BE", "Manual Close").forEach { preset ->
+                    listOf("1:1 Partial", "TP Hit", "SL Hit", "BE SL Hit", "Manual Close").forEach { preset ->
                         FilterChip(
                             selected = exitReason == preset,
-                            onClick = { exitReason = preset },
+                            onClick = {
+                                exitReason = preset
+                                if (preset == "BE SL Hit") {
+                                    isBreakEvenExit = true
+                                    exitPriceText = String.format(Locale.US, "%.2f", trade.entryPrice)
+                                }
+                            },
                             label = { Text(preset, style = MaterialTheme.typography.labelSmall) },
                         )
                     }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Checkbox(
+                        checked = isBreakEvenExit,
+                        onCheckedChange = { checked ->
+                            isBreakEvenExit = checked
+                            if (checked) {
+                                exitPriceText = String.format(Locale.US, "%.2f", trade.entryPrice)
+                                if (exitReason == "1:1 Partial") exitReason = "BE SL Hit"
+                            }
+                        },
+                    )
+                    Text(
+                        text = "Closed at Break Even SL (triggers Partial+BE rule if earlier partial profit was booked)",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
                 }
 
                 OutlinedTextField(
@@ -783,6 +857,8 @@ private fun AddPartialExitDialog(
                         exitEpochMillis = parsedIst.epochMillis,
                         exitDateIst = parsedIst.dateString,
                         exitTimeIst = parsedIst.timeString,
+                        exitType = if (isBreakEvenExit) "BE_SL" else "PARTIAL",
+                        isBreakEvenExit = isBreakEvenExit,
                         exitReason = exitReason.trim(),
                         auditNote = auditNote.trim(),
                     )

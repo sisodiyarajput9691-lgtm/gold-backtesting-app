@@ -2,6 +2,8 @@ package com.example.data
 
 import android.content.Context
 import com.example.analytics.PartialExitEngine
+import com.example.data.local.ExtractionRecordDao
+import com.example.data.local.ExtractionRecordEntity
 import com.example.data.local.GoldEdgeDatabase
 import com.example.data.local.StrategyDao
 import com.example.data.local.StrategyEntity
@@ -9,18 +11,23 @@ import com.example.data.local.TradeDao
 import com.example.data.local.TradeEntity
 import com.example.data.local.TradeExitDao
 import com.example.data.local.TradeExitEntity
+import com.example.data.local.TradeNoteDao
+import com.example.data.local.TradeNoteEntity
 import com.example.data.local.TradeScreenshotDao
 import com.example.data.local.TradeScreenshotEntity
 import com.example.data.local.UserSettingsDao
 import com.example.data.local.UserSettingsEntity
+import com.example.model.ExtractionRecord
 import com.example.model.Strategy
 import com.example.model.Trade
 import com.example.model.TradeExit
+import com.example.model.TradeNoteItem
 import com.example.model.TradeScreenshot
 import com.example.model.UserSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import java.util.UUID
 
@@ -30,6 +37,8 @@ class GoldEdgeRepository(
     private val tradeScreenshotDao: TradeScreenshotDao,
     private val strategyDao: StrategyDao,
     private val userSettingsDao: UserSettingsDao,
+    private val extractionRecordDao: ExtractionRecordDao? = null,
+    private val tradeNoteDao: TradeNoteDao? = null,
 ) {
     constructor(database: GoldEdgeDatabase) : this(
         tradeDao = database.tradeDao(),
@@ -37,6 +46,8 @@ class GoldEdgeRepository(
         tradeScreenshotDao = database.tradeScreenshotDao(),
         strategyDao = database.strategyDao(),
         userSettingsDao = database.userSettingsDao(),
+        extractionRecordDao = database.extractionRecordDao(),
+        tradeNoteDao = database.tradeNoteDao(),
     )
 
     constructor(context: Context) : this(GoldEdgeDatabase.getInstance(context))
@@ -47,13 +58,19 @@ class GoldEdgeRepository(
         tradeDao.observeAllTrades(),
         tradeExitDao.observeAllExits(),
         tradeScreenshotDao.observeAllScreenshots(),
-    ) { tradeEntities, exitEntities, screenshotEntities ->
+        extractionRecordDao?.observeAllExtractionRecords() ?: flowOf(emptyList()),
+        tradeNoteDao?.observeAllTradeNotes() ?: flowOf(emptyList()),
+    ) { tradeEntities, exitEntities, screenshotEntities, extractionEntities, noteEntities ->
         val exitsByTrade = exitEntities.groupBy { it.tradeId }
         val shotsByTrade = screenshotEntities.groupBy { it.tradeId }
+        val recordsByTrade = extractionEntities.groupBy { it.tradeId }
+        val notesByTrade = noteEntities.groupBy { it.tradeId }
         tradeEntities.map { entity ->
             entity.toDomain(
                 exits = exitsByTrade[entity.id].orEmpty().map { it.toDomain() },
                 screenshots = shotsByTrade[entity.id].orEmpty().map { it.toDomain() },
+                extractionRecords = recordsByTrade[entity.id].orEmpty().map { it.toDomain() },
+                tradeNoteItems = notesByTrade[entity.id].orEmpty().map { it.toDomain() },
             )
         }
     }
@@ -64,7 +81,7 @@ class GoldEdgeRepository(
     fun observeSettings(): Flow<UserSettings> =
         userSettingsDao.observeSettings().map { entity -> entity?.toDomain() ?: UserSettings() }
 
-    // --- Trades CRUD (with Partial Exits & Screenshots) ---
+    // --- Trades CRUD (with Partial Exits, Screenshots, Extraction Audit Records & Notes) ---
 
     suspend fun addTrade(trade: Trade): Result<String> = runCatchingRoom {
         val now = System.currentTimeMillis()
@@ -84,6 +101,8 @@ class GoldEdgeRepository(
             tradeId = id,
             exits = normalizedTrade.exits,
             screenshots = normalizedTrade.screenshots,
+            extractionRecords = normalizedTrade.extractionRecords,
+            tradeNotes = normalizedTrade.tradeNoteItems,
             now = now,
         )
         id
@@ -107,6 +126,8 @@ class GoldEdgeRepository(
             tradeId = tradeId,
             exits = normalizedTrade.exits,
             screenshots = normalizedTrade.screenshots,
+            extractionRecords = normalizedTrade.extractionRecords,
+            tradeNotes = normalizedTrade.tradeNoteItems,
             now = now,
         )
     }
@@ -114,6 +135,8 @@ class GoldEdgeRepository(
     suspend fun deleteTrade(tradeId: String): Result<Unit> = runCatchingRoom {
         tradeExitDao.deleteExitsForTrade(tradeId)
         tradeScreenshotDao.deleteScreenshotsForTrade(tradeId)
+        extractionRecordDao?.deleteExtractionRecordsForTrade(tradeId)
+        tradeNoteDao?.deleteNotesForTrade(tradeId)
         tradeDao.deleteTradeById(tradeId)
     }
 
@@ -123,6 +146,8 @@ class GoldEdgeRepository(
         val entities = mutableListOf<TradeEntity>()
         val allExits = mutableListOf<TradeExitEntity>()
         val allShots = mutableListOf<TradeScreenshotEntity>()
+        val allRecords = mutableListOf<ExtractionRecordEntity>()
+        val allNotes = mutableListOf<TradeNoteEntity>()
 
         trades.forEachIndexed { index, rawTrade ->
             val id = rawTrade.id.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
@@ -144,10 +169,20 @@ class GoldEdgeRepository(
                 val sId = shot.id.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
                 allShots.add(TradeScreenshotEntity.fromDomain(shot, sId, id, ts))
             }
+            normalized.extractionRecords.forEach { rec ->
+                val rId = rec.id.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+                allRecords.add(ExtractionRecordEntity.fromDomain(rec, rId, id, ts))
+            }
+            normalized.tradeNoteItems.forEach { note ->
+                val nId = note.id.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+                allNotes.add(TradeNoteEntity.fromDomain(note, nId, id, ts))
+            }
         }
         tradeDao.upsertTrades(entities)
         if (allExits.isNotEmpty()) tradeExitDao.upsertExits(allExits)
         if (allShots.isNotEmpty()) tradeScreenshotDao.upsertScreenshots(allShots)
+        if (allRecords.isNotEmpty()) extractionRecordDao?.upsertExtractionRecords(allRecords)
+        if (allNotes.isNotEmpty()) tradeNoteDao?.upsertTradeNotes(allNotes)
         entities.size
     }
 
@@ -157,7 +192,8 @@ class GoldEdgeRepository(
         trade: Trade,
         exitInputs: List<PartialExitEngine.ExitInput>,
     ): Result<Trade> = runCatchingRoom {
-        val updated = PartialExitEngine.applyExitsToTrade(trade, exitInputs).getOrThrow()
+        val contractMultiplier = userSettingsDao.getSettings()?.contractMultiplier ?: 0.0
+        val updated = PartialExitEngine.applyExitsToTrade(trade, exitInputs, contractMultiplier).getOrThrow()
         val now = System.currentTimeMillis()
         val existing = tradeDao.getTradeById(trade.id)
         val createdAt = existing?.createdAtMillis ?: trade.createdAtMillis.takeIf { it > 0L } ?: now
@@ -202,7 +238,6 @@ class GoldEdgeRepository(
         }
         tradeScreenshotDao.upsertScreenshots(entities)
 
-        // Update primary screenshotUri if trade had none
         val tradeEntity = tradeDao.getTradeById(tradeId)
         if (tradeEntity != null && tradeEntity.screenshotUri.isNullOrBlank()) {
             tradeDao.upsertTrade(
@@ -289,6 +324,8 @@ class GoldEdgeRepository(
                 explicitRealizedPnl = ex.realizedPnl,
                 exitReason = ex.exitReason,
                 auditNote = ex.auditNote,
+                isBreakEvenExit = ex.isBreakEvenExit,
+                exitType = ex.exitType,
             )
         }
         return PartialExitEngine.applyExitsToTrade(trade, inputs).getOrElse { trade }
@@ -298,6 +335,8 @@ class GoldEdgeRepository(
         tradeId: String,
         exits: List<TradeExit>,
         screenshots: List<TradeScreenshot>,
+        extractionRecords: List<ExtractionRecord>,
+        tradeNotes: List<TradeNoteItem>,
         now: Long,
     ) {
         val exitEntities = exits.mapIndexed { idx, ex ->
@@ -311,6 +350,22 @@ class GoldEdgeRepository(
             TradeScreenshotEntity.fromDomain(shot, sId, tradeId, now)
         }
         tradeScreenshotDao.replaceScreenshotsForTrade(tradeId, shotEntities)
+
+        if (extractionRecords.isNotEmpty()) {
+            val recEntities = extractionRecords.map { rec ->
+                val rId = rec.id.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+                ExtractionRecordEntity.fromDomain(rec, rId, tradeId, now)
+            }
+            extractionRecordDao?.upsertExtractionRecords(recEntities)
+        }
+
+        if (tradeNotes.isNotEmpty()) {
+            val noteEntities = tradeNotes.map { note ->
+                val nId = note.id.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+                TradeNoteEntity.fromDomain(note, nId, tradeId, now)
+            }
+            tradeNoteDao?.replaceNotesForTrade(tradeId, noteEntities)
+        }
     }
 
     private inline fun <T> runCatchingRoom(block: () -> T): Result<T> = try {

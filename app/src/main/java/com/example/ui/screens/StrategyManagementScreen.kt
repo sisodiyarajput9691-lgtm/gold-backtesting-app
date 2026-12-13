@@ -41,19 +41,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.analytics.AnalyticsEngine
+import com.example.analytics.IstTimeEngine
 import com.example.model.Strategy
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
 import com.example.ui.theme.LocalTradingColors
 import com.example.ui.theme.MonoFontFamily
 import com.example.viewmodel.GoldEdgeUiBundle
+import java.util.Locale
 
 @Composable
 fun StrategyManagementScreen(
     bundle: GoldEdgeUiBundle,
     onSaveStrategy: (Strategy) -> Unit,
     onDeleteStrategy: (Strategy) -> Unit,
-    onFilterByStrategy: (String) -> Unit,
+    onFilterByStrategy: (String?, String) -> Unit,
 ) {
     val tradingColors = LocalTradingColors.current
     val currency = bundle.settings.defaultCurrency
@@ -70,7 +73,7 @@ fun StrategyManagementScreen(
     ) {
         SectionHeader(
             title = "Strategy Management & Comparison",
-            subtitle = "Maintain isolated XAUUSD playbooks, rules, and side-by-side performance",
+            subtitle = "Strict strategyId isolation · 25 quantitative metrics per strategy · Partial Profit + BE counted in Break Even while preserving financial profit",
             badge = "${bundle.strategyPerformances.size} Strategies",
         )
 
@@ -91,7 +94,7 @@ fun StrategyManagementScreen(
         // Side-by-Side Comparison Matrix when >= 2 strategies exist
         if (bundle.strategyPerformances.size >= 2) {
             TerminalCard(modifier = Modifier.fillMaxWidth()) {
-                Text("Side-by-Side Comparison", style = MaterialTheme.typography.titleMedium, color = tradingColors.gold)
+                Text("Side-by-Side Comparison (Strictly Isolated)", style = MaterialTheme.typography.titleMedium, color = tradingColors.gold)
                 Spacer(Modifier.height(8.dp))
                 Column(
                     modifier = Modifier
@@ -100,26 +103,32 @@ fun StrategyManagementScreen(
                 ) {
                     Row(modifier = Modifier.padding(vertical = 6.dp)) {
                         CompCell("Strategy", 130.dp, header = true)
-                        CompCell("Trades", 54.dp, header = true)
-                        CompCell("Win %", 64.dp, header = true)
-                        CompCell("PF", 60.dp, header = true)
+                        CompCell("Trades", 52.dp, header = true)
+                        CompCell("W/L/BE", 72.dp, header = true)
+                        CompCell("P+BE", 46.dp, header = true)
+                        CompCell("Win %", 62.dp, header = true)
+                        CompCell("PF", 56.dp, header = true)
                         CompCell("Net P&L", 92.dp, header = true)
-                        CompCell("Exp (R)", 68.dp, header = true)
-                        CompCell("Max DD", 86.dp, header = true)
-                        CompCell("Best Hr", 90.dp, header = true)
+                        CompCell("Avg R", 62.dp, header = true)
+                        CompCell("Exp (R)", 66.dp, header = true)
+                        CompCell("Max DD", 82.dp, header = true)
+                        CompCell("Best Hr", 88.dp, header = true)
                     }
                     HorizontalDivider(color = tradingColors.cardBorder)
                     bundle.strategyPerformances.forEach { sp ->
                         val netColor = if (sp.netProfit >= 0) tradingColors.profit else tradingColors.loss
                         Row(modifier = Modifier.padding(vertical = 6.dp)) {
                             CompCell(sp.strategyName, 130.dp)
-                            CompCell("${sp.totalTrades}", 54.dp)
-                            CompCell(AnalyticsEngine.formatPercent(sp.winRate), 64.dp)
-                            CompCell(AnalyticsEngine.formatProfitFactor(sp.profitFactor, sp.profitFactorInfinite), 60.dp, color = tradingColors.gold)
+                            CompCell("${sp.totalTrades}", 52.dp)
+                            CompCell("${sp.winningTrades}/${sp.losingTrades}/${sp.breakevenTrades}", 72.dp)
+                            CompCell("${sp.partialProfitBeTrades}", 46.dp, color = tradingColors.breakeven)
+                            CompCell(AnalyticsEngine.formatPercent(sp.winRate), 62.dp)
+                            CompCell(AnalyticsEngine.formatProfitFactor(sp.profitFactor, sp.profitFactorInfinite), 56.dp, color = tradingColors.gold)
                             CompCell(AnalyticsEngine.formatCurrency(sp.netProfit, currency, true), 92.dp, color = netColor)
-                            CompCell(AnalyticsEngine.formatR(sp.expectancyR), 68.dp, color = netColor)
-                            CompCell("-${AnalyticsEngine.formatPercent(sp.maxDrawdownPercent, 1)}", 86.dp, color = tradingColors.loss)
-                            CompCell(sp.bestEntryHour, 90.dp)
+                            CompCell(AnalyticsEngine.formatR(sp.averageRMultiple), 62.dp, color = netColor)
+                            CompCell(AnalyticsEngine.formatR(sp.expectancyR), 66.dp, color = netColor)
+                            CompCell("-${AnalyticsEngine.formatPercent(sp.maxDrawdownPercent, 1)}", 82.dp, color = tradingColors.loss)
+                            CompCell(sp.bestEntryHour, 88.dp)
                         }
                         HorizontalDivider(color = tradingColors.cardBorder.copy(alpha = 0.35f))
                     }
@@ -152,6 +161,11 @@ fun StrategyManagementScreen(
                             if (perf.description.isNotBlank()) {
                                 Text(perf.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
+                            Text(
+                                text = "Win Rate Basis: ${perf.winRateDenominatorLabel} (n=${perf.resolvedDenominator})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                         if (backingStrategy != null && !bundle.demoModeActive) {
                             Row {
@@ -168,23 +182,115 @@ fun StrategyManagementScreen(
                         }
                     }
 
+                    // Row 1: Outcome Counts (incl. Break Even & Partial Profit + BE)
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        StatusPill("TOTAL ${perf.totalTrades}", tradingColors.gold, tradingColors.goldContainer)
+                        StatusPill("WIN ${perf.winningTrades}", tradingColors.profit, tradingColors.profitContainer)
+                        StatusPill("LOSS ${perf.losingTrades}", tradingColors.loss, tradingColors.lossContainer)
+                        StatusPill("BE ${perf.breakevenTrades}", tradingColors.breakeven, tradingColors.goldContainer)
+                        if (perf.partialProfitBeTrades > 0) {
+                            StatusPill("PARTIAL+BE ${perf.partialProfitBeTrades}", tradingColors.breakeven, tradingColors.goldContainer)
+                        }
+                        if (perf.openTradesCount > 0) {
+                            StatusPill("OPEN ${perf.openTradesCount}", tradingColors.info, tradingColors.info.copy(alpha = 0.16f))
+                        }
+                    }
+
+                    // Row 2: Rates
                     Spacer(Modifier.height(10.dp))
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        StratStat("Trades", "${perf.totalTrades}")
-                        StratStat("Win Rate", AnalyticsEngine.formatPercent(perf.winRate))
+                        StratStat("Win Rate", AnalyticsEngine.formatPercent(perf.winRate), tradingColors.profit)
+                        StratStat("Loss Rate", AnalyticsEngine.formatPercent(perf.lossRate), tradingColors.loss)
+                        StratStat("BE Rate", AnalyticsEngine.formatPercent(perf.breakevenRate), tradingColors.breakeven)
                         StratStat("PF", AnalyticsEngine.formatProfitFactor(perf.profitFactor, perf.profitFactorInfinite), tradingColors.gold)
-                        StratStat("Net P&L", AnalyticsEngine.formatCurrency(perf.netProfit, currency, true), netColor)
                     }
+
+                    // Row 3: Financial P&L Breakdown (Gross Profit, Gross Loss, Net Profit, Costs)
                     Spacer(Modifier.height(8.dp))
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        StratStat("Expectancy", AnalyticsEngine.formatR(perf.expectancyR), netColor)
-                        StratStat("Max DD", "-${AnalyticsEngine.formatCurrency(perf.maxDrawdownDollar, currency)}", tradingColors.loss)
-                        StratStat("Best Day", perf.bestTradingDay)
+                        StratStat("Gross Profit", AnalyticsEngine.formatCurrency(perf.grossProfit, currency, true), tradingColors.profit)
+                        StratStat("Gross Loss", "-${AnalyticsEngine.formatCurrency(perf.grossLossAbs, currency)}", tradingColors.loss)
+                        StratStat("Net Profit", AnalyticsEngine.formatCurrency(perf.netProfit, currency, true), netColor)
+                    }
+
+                    // Row 4: R-Metrics & Expectancy
+                    Spacer(Modifier.height(8.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        StratStat("Avg R", AnalyticsEngine.formatR(perf.averageRMultiple), netColor)
+                        StratStat("Expectancy", "${AnalyticsEngine.formatR(perf.expectancyR)} (${AnalyticsEngine.formatCurrency(perf.expectancyDollar, currency, true)})", netColor)
+                        StratStat("Avg R:R", if (perf.averageRiskReward > 0) String.format(Locale.US, "1:%.2f", perf.averageRiskReward) else "—")
+                    }
+
+                    // Row 5: Risk, Drawdown & Streaks
+                    Spacer(Modifier.height(8.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        StratStat("Max DD", "-${AnalyticsEngine.formatCurrency(perf.maxDrawdownDollar, currency)} (${AnalyticsEngine.formatPercent(perf.maxDrawdownPercent, 1)})", tradingColors.loss)
+                        StratStat("Max W/L Streak", "${perf.maxWinningStreak}W / ${perf.maxLosingStreak}L")
+                        StratStat("Costs", AnalyticsEngine.formatCurrency(perf.totalTradingCosts, currency))
+                    }
+
+                    // Row 6: Timing & Edge Profile
+                    Spacer(Modifier.height(8.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        StratStat("Best Day", perf.bestTradingDay, tradingColors.profit)
+                        StratStat("Worst Day", perf.worstTradingDay, tradingColors.loss)
+                        StratStat("Avg Hold", IstTimeEngine.formatDuration(perf.averageHoldingSeconds))
                     }
                     Spacer(Modifier.height(6.dp))
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        StratStat("Best Session", perf.bestSession, tradingColors.profit)
+                        StratStat("Worst Session", perf.worstSession, tradingColors.loss)
                         StratStat("Best Entry Hour", perf.bestEntryHour)
-                        StratStat("Best Session", perf.bestSession)
+                    }
+
+                    // Row 7: Monthly & Yearly Performance Breakdown
+                    if (perf.monthlyPerformance.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        HorizontalDivider(color = tradingColors.cardBorder.copy(alpha = 0.5f))
+                        Spacer(Modifier.height(6.dp))
+                        Text("Monthly Performance", style = MaterialTheme.typography.labelSmall, color = tradingColors.gold)
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            perf.monthlyPerformance.takeLast(6).forEach { m ->
+                                val mc = if (m.netPnl >= 0.0) tradingColors.profit else tradingColors.loss
+                                StatusPill(
+                                    text = "${m.yearMonth}: ${AnalyticsEngine.formatCurrency(m.netPnl, currency, true)} (${AnalyticsEngine.formatR(m.netR)})",
+                                    color = mc,
+                                    containerColor = if (m.netPnl >= 0.0) tradingColors.profitContainer else tradingColors.lossContainer,
+                                )
+                            }
+                        }
+                    }
+                    if (perf.yearlyPerformance.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("Yearly Summary", style = MaterialTheme.typography.labelSmall, color = tradingColors.gold)
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            perf.yearlyPerformance.forEach { y ->
+                                val yc = if (y.netPnl >= 0.0) tradingColors.profit else tradingColors.loss
+                                StatusPill(
+                                    text = "${y.year}: ${y.totalTrades}T · ${AnalyticsEngine.formatCurrency(y.netPnl, currency, true)} (${AnalyticsEngine.formatR(y.netR)})",
+                                    color = yc,
+                                    containerColor = if (y.netPnl >= 0.0) tradingColors.profitContainer else tradingColors.lossContainer,
+                                )
+                            }
+                        }
                     }
 
                     if (perf.setupRules.isNotBlank()) {
@@ -192,10 +298,10 @@ fun StrategyManagementScreen(
                         Text("Entry / Setup Rules", style = MaterialTheme.typography.labelSmall, color = tradingColors.gold)
                         Text(perf.setupRules, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    if (!backingStrategy?.exitRules.isNullOrBlank()) {
+                    if (perf.exitRules.isNotBlank()) {
                         Spacer(Modifier.height(6.dp))
                         Text("Exit / Partial Rules", style = MaterialTheme.typography.labelSmall, color = tradingColors.gold)
-                        Text(backingStrategy!!.exitRules, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(perf.exitRules, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (perf.riskParameters.isNotBlank()) {
                         Spacer(Modifier.height(6.dp))
@@ -210,7 +316,10 @@ fun StrategyManagementScreen(
 
                     Spacer(Modifier.height(10.dp))
                     OutlinedButton(
-                        onClick = { onFilterByStrategy(perf.strategyName) },
+                        onClick = {
+                            val strictId = perf.strategyId.takeIf { it.isNotBlank() && !it.startsWith("implicit_") }
+                            onFilterByStrategy(strictId, perf.strategyName)
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Icon(Icons.Filled.FilterList, contentDescription = null, modifier = Modifier.size(16.dp))

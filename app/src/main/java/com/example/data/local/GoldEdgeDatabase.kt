@@ -18,6 +18,7 @@ import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.model.BreakevenMode
+import com.example.model.ExtractionRecord
 import com.example.model.ScreenshotStage
 import com.example.model.SessionKey
 import com.example.model.Strategy
@@ -26,6 +27,7 @@ import com.example.model.Trade
 import com.example.model.TradeDirection
 import com.example.model.TradeExit
 import com.example.model.TradeLifecycleStatus
+import com.example.model.TradeNoteItem
 import com.example.model.TradeScreenshot
 import com.example.model.TradeStatus
 import com.example.model.UserSettings
@@ -54,6 +56,7 @@ class GoldEdgeTypeConverters {
         Index(value = ["entryEpochMillis"]),
         Index(value = ["strategyName"]),
         Index(value = ["entryDateIst"]),
+        Index(value = ["strategyId"]),
     ],
 )
 data class TradeEntity(
@@ -67,6 +70,7 @@ data class TradeEntity(
     val direction: String,
     val status: String,
     val lifecycleStatus: String = TradeLifecycleStatus.CLOSED.name,
+    val tradeClassification: String = "",
     val entryEpochMillis: Long,
     val exitEpochMillis: Long,
     val entryDateIst: String,
@@ -80,18 +84,29 @@ data class TradeEntity(
     val stopLoss: Double?,
     val takeProfit: Double?,
     val initialPositionSize: Double = 1.0,
+    val stopLossMovedToBe: Boolean = false,
+    val breakEvenSlPrice: Double? = null,
+    val trailingStopLoss: Double? = null,
     val mfe: Double?,
     val mae: Double?,
     val riskAmount: Double,
     val riskPercent: Double,
     val rewardAmount: Double,
     val actualPnl: Double,
+    val grossRealizedPnl: Double? = null,
+    val commission: Double = 0.0,
+    val swap: Double = 0.0,
+    val otherCosts: Double = 0.0,
+    val netRealizedPnl: Double? = null,
     val rMultiple: Double,
+    val netRMultiple: Double? = null,
     val plannedRR: Double,
     val realizedRR: Double,
     val sessionName: String,
     val entryReason: String,
     val exitReason: String,
+    val marketConditions: String = "",
+    val screenshotTimezoneConfirmed: Boolean = true,
     val notes: String,
     val mistakes: String = "",
     val tradeQuality: String = "A",
@@ -105,6 +120,8 @@ data class TradeEntity(
     fun toDomain(
         exits: List<TradeExit> = emptyList(),
         screenshots: List<TradeScreenshot> = emptyList(),
+        extractionRecords: List<ExtractionRecord> = emptyList(),
+        tradeNoteItems: List<TradeNoteItem> = emptyList(),
     ): Trade = Trade(
         id = id,
         tradeCode = tradeCode,
@@ -116,6 +133,7 @@ data class TradeEntity(
         direction = direction,
         status = status,
         lifecycleStatus = lifecycleStatus,
+        tradeClassification = tradeClassification,
         entryEpochMillis = entryEpochMillis,
         exitEpochMillis = exitEpochMillis,
         entryDateIst = entryDateIst,
@@ -129,18 +147,29 @@ data class TradeEntity(
         stopLoss = stopLoss,
         takeProfit = takeProfit,
         initialPositionSize = initialPositionSize,
+        stopLossMovedToBe = stopLossMovedToBe,
+        breakEvenSlPrice = breakEvenSlPrice,
+        trailingStopLoss = trailingStopLoss,
         mfe = mfe,
         mae = mae,
         riskAmount = riskAmount,
         riskPercent = riskPercent,
         rewardAmount = rewardAmount,
         actualPnl = actualPnl,
+        grossRealizedPnl = grossRealizedPnl,
+        commission = commission,
+        swap = swap,
+        otherCosts = otherCosts,
+        netRealizedPnl = netRealizedPnl,
         rMultiple = rMultiple,
+        netRMultiple = netRMultiple,
         plannedRR = plannedRR,
         realizedRR = realizedRR,
         sessionName = sessionName,
         entryReason = entryReason,
         exitReason = exitReason,
+        marketConditions = marketConditions,
+        screenshotTimezoneConfirmed = screenshotTimezoneConfirmed,
         notes = notes,
         mistakes = mistakes,
         tradeQuality = tradeQuality,
@@ -150,6 +179,8 @@ data class TradeEntity(
         tags = tags,
         exits = exits.sortedBy { it.sequenceOrder },
         screenshots = screenshots.sortedBy { it.createdAtMillis },
+        extractionRecords = extractionRecords.sortedBy { it.createdAtMillis },
+        tradeNoteItems = tradeNoteItems.sortedBy { it.createdAtMillis },
         createdAtMillis = createdAtMillis,
         updatedAtMillis = updatedAtMillis,
     )
@@ -176,6 +207,8 @@ data class TradeEntity(
                 direction = TradeDirection.fromString(trade.direction).name,
                 status = TradeStatus.fromString(trade.status).name,
                 lifecycleStatus = TradeLifecycleStatus.fromString(trade.lifecycleStatus).name,
+                tradeClassification = trade.tradeClassification.trim().take(40)
+                    .ifBlank { trade.classificationEnum().name },
                 entryEpochMillis = safeEntry,
                 exitEpochMillis = safeExit,
                 entryDateIst = trade.entryDateIst,
@@ -189,18 +222,29 @@ data class TradeEntity(
                 stopLoss = trade.stopLoss?.coerceAtLeast(0.0),
                 takeProfit = trade.takeProfit?.coerceAtLeast(0.0),
                 initialPositionSize = trade.initialPositionSize.coerceAtLeast(0.0001),
+                stopLossMovedToBe = trade.stopLossMovedToBe,
+                breakEvenSlPrice = trade.breakEvenSlPrice?.coerceAtLeast(0.0),
+                trailingStopLoss = trade.trailingStopLoss?.coerceAtLeast(0.0),
                 mfe = trade.mfe,
                 mae = trade.mae,
                 riskAmount = trade.riskAmount.coerceAtLeast(0.0),
                 riskPercent = trade.riskPercent.coerceIn(0.0, 100.0),
                 rewardAmount = trade.rewardAmount.coerceAtLeast(0.0),
                 actualPnl = trade.actualPnl,
+                grossRealizedPnl = trade.grossRealizedPnl,
+                commission = trade.commission,
+                swap = trade.swap,
+                otherCosts = trade.otherCosts,
+                netRealizedPnl = trade.netRealizedPnl,
                 rMultiple = trade.rMultiple,
+                netRMultiple = trade.netRMultiple,
                 plannedRR = trade.plannedRR.coerceAtLeast(0.0),
                 realizedRR = trade.realizedRR,
                 sessionName = trade.sessionName.trim().take(40).ifBlank { SessionKey.CUSTOM.code },
                 entryReason = trade.entryReason.trim().take(500),
                 exitReason = trade.exitReason.trim().take(500),
+                marketConditions = trade.marketConditions.trim().take(500),
+                screenshotTimezoneConfirmed = trade.screenshotTimezoneConfirmed,
                 notes = trade.notes.trim().take(2000),
                 mistakes = trade.mistakes.trim().take(1000),
                 tradeQuality = trade.tradeQuality.trim().take(16).ifBlank { "A" },
@@ -244,6 +288,8 @@ data class TradeExitEntity(
     val realizedPnl: Double,
     val exitReason: String,
     val auditNote: String,
+    val isBreakEvenExit: Boolean = false,
+    val exitType: String = "",
     val createdAtMillis: Long,
 ) {
     fun toDomain(): TradeExit = TradeExit(
@@ -261,6 +307,8 @@ data class TradeExitEntity(
         realizedPnl = realizedPnl,
         exitReason = exitReason,
         auditNote = auditNote,
+        isBreakEvenExit = isBreakEvenExit,
+        exitType = exitType,
         createdAtMillis = createdAtMillis,
     )
 
@@ -281,6 +329,8 @@ data class TradeExitEntity(
                 realizedPnl = exit.realizedPnl,
                 exitReason = exit.exitReason.trim().take(200),
                 auditNote = exit.auditNote.trim().take(500),
+                isBreakEvenExit = exit.isBreakEvenExit,
+                exitType = exit.exitType.trim().take(40),
                 createdAtMillis = exit.createdAtMillis.takeIf { it > 0L } ?: now,
             )
     }
@@ -346,6 +396,106 @@ data class TradeScreenshotEntity(
     }
 }
 
+@Entity(
+    tableName = "extraction_records",
+    foreignKeys = [
+        ForeignKey(
+            entity = TradeEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["tradeId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [
+        Index(value = ["tradeId"]),
+    ],
+)
+data class ExtractionRecordEntity(
+    @PrimaryKey val id: String,
+    val tradeId: String,
+    val screenshotId: String,
+    val modelUsed: String,
+    val passCount: Int,
+    val rawJsonPayload: String,
+    val extractedFieldsCount: Int,
+    val calculatedFieldsCount: Int,
+    val missingFieldsCount: Int,
+    val conflictCount: Int,
+    val createdAtMillis: Long,
+) {
+    fun toDomain(): ExtractionRecord = ExtractionRecord(
+        id = id,
+        tradeId = tradeId,
+        screenshotId = screenshotId,
+        modelUsed = modelUsed,
+        passCount = passCount,
+        rawJsonPayload = rawJsonPayload,
+        extractedFieldsCount = extractedFieldsCount,
+        calculatedFieldsCount = calculatedFieldsCount,
+        missingFieldsCount = missingFieldsCount,
+        conflictCount = conflictCount,
+        createdAtMillis = createdAtMillis,
+    )
+
+    companion object {
+        fun fromDomain(rec: ExtractionRecord, resolvedId: String, tradeId: String, now: Long): ExtractionRecordEntity =
+            ExtractionRecordEntity(
+                id = resolvedId,
+                tradeId = tradeId,
+                screenshotId = rec.screenshotId.trim().take(128),
+                modelUsed = rec.modelUsed.trim().take(120),
+                passCount = rec.passCount.coerceAtLeast(1),
+                rawJsonPayload = rec.rawJsonPayload.take(32_000),
+                extractedFieldsCount = rec.extractedFieldsCount.coerceAtLeast(0),
+                calculatedFieldsCount = rec.calculatedFieldsCount.coerceAtLeast(0),
+                missingFieldsCount = rec.missingFieldsCount.coerceAtLeast(0),
+                conflictCount = rec.conflictCount.coerceAtLeast(0),
+                createdAtMillis = rec.createdAtMillis.takeIf { it > 0L } ?: now,
+            )
+    }
+}
+
+@Entity(
+    tableName = "trade_notes",
+    foreignKeys = [
+        ForeignKey(
+            entity = TradeEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["tradeId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [
+        Index(value = ["tradeId"]),
+    ],
+)
+data class TradeNoteEntity(
+    @PrimaryKey val id: String,
+    val tradeId: String,
+    val category: String,
+    val content: String,
+    val createdAtMillis: Long,
+) {
+    fun toDomain(): TradeNoteItem = TradeNoteItem(
+        id = id,
+        tradeId = tradeId,
+        category = category,
+        content = content,
+        createdAtMillis = createdAtMillis,
+    )
+
+    companion object {
+        fun fromDomain(note: TradeNoteItem, resolvedId: String, tradeId: String, now: Long): TradeNoteEntity =
+            TradeNoteEntity(
+                id = resolvedId,
+                tradeId = tradeId,
+                category = note.category.trim().take(40).ifBlank { "GENERAL" },
+                content = note.content.trim().take(4000),
+                createdAtMillis = note.createdAtMillis.takeIf { it > 0L } ?: now,
+            )
+    }
+}
+
 @Entity(tableName = "strategies")
 data class StrategyEntity(
     @PrimaryKey val id: String,
@@ -404,7 +554,7 @@ data class UserSettingsEntity(
     val defaultCurrency: String = "USD",
     val timezone: String = "Asia/Kolkata",
     val defaultRiskPercent: Double = 1.0,
-    val contractMultiplier: Double = 1.0,
+    val contractMultiplier: Double = 100.0,
     val asiaStartMinute: Long = 210L,
     val asiaEndMinute: Long = 750L,
     val londonStartMinute: Long = 750L,
@@ -557,6 +707,44 @@ interface TradeScreenshotDao {
 }
 
 @Dao
+interface ExtractionRecordDao {
+    @Query("SELECT * FROM extraction_records ORDER BY createdAtMillis ASC")
+    fun observeAllExtractionRecords(): Flow<List<ExtractionRecordEntity>>
+
+    @Query("SELECT * FROM extraction_records WHERE tradeId = :tradeId ORDER BY createdAtMillis ASC")
+    suspend fun getExtractionRecordsForTrade(tradeId: String): List<ExtractionRecordEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertExtractionRecords(records: List<ExtractionRecordEntity>)
+
+    @Query("DELETE FROM extraction_records WHERE tradeId = :tradeId")
+    suspend fun deleteExtractionRecordsForTrade(tradeId: String)
+}
+
+@Dao
+interface TradeNoteDao {
+    @Query("SELECT * FROM trade_notes ORDER BY createdAtMillis ASC")
+    fun observeAllTradeNotes(): Flow<List<TradeNoteEntity>>
+
+    @Query("SELECT * FROM trade_notes WHERE tradeId = :tradeId ORDER BY createdAtMillis ASC")
+    suspend fun getNotesForTrade(tradeId: String): List<TradeNoteEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTradeNotes(notes: List<TradeNoteEntity>)
+
+    @Query("DELETE FROM trade_notes WHERE tradeId = :tradeId")
+    suspend fun deleteNotesForTrade(tradeId: String)
+
+    @Transaction
+    suspend fun replaceNotesForTrade(tradeId: String, notes: List<TradeNoteEntity>) {
+        deleteNotesForTrade(tradeId)
+        if (notes.isNotEmpty()) {
+            upsertTradeNotes(notes)
+        }
+    }
+}
+
+@Dao
 interface StrategyDao {
     @Query("SELECT * FROM strategies ORDER BY name ASC")
     fun observeAllStrategies(): Flow<List<StrategyEntity>>
@@ -588,10 +776,12 @@ interface UserSettingsDao {
         TradeEntity::class,
         TradeExitEntity::class,
         TradeScreenshotEntity::class,
+        ExtractionRecordEntity::class,
+        TradeNoteEntity::class,
         StrategyEntity::class,
         UserSettingsEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 @TypeConverters(GoldEdgeTypeConverters::class)
@@ -599,6 +789,8 @@ abstract class GoldEdgeDatabase : RoomDatabase() {
     abstract fun tradeDao(): TradeDao
     abstract fun tradeExitDao(): TradeExitDao
     abstract fun tradeScreenshotDao(): TradeScreenshotDao
+    abstract fun extractionRecordDao(): ExtractionRecordDao
+    abstract fun tradeNoteDao(): TradeNoteDao
     abstract fun strategyDao(): StrategyDao
     abstract fun userSettingsDao(): UserSettingsDao
 
@@ -607,12 +799,10 @@ abstract class GoldEdgeDatabase : RoomDatabase() {
 
         /**
          * Safe non-destructive migration from v1 to v2.
-         * Preserves 100% of existing trades, strategies, and user settings while adding
-         * partial exit transactions, multi-screenshot attachments, and journal metadata fields.
+         * Preserves 100% of existing trades, strategies, and user settings.
          */
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                // 1. Add v2 columns to existing trades table with safe defaults
                 db.execSQL("ALTER TABLE trades ADD COLUMN timeframe TEXT NOT NULL DEFAULT 'M15'")
                 db.execSQL("ALTER TABLE trades ADD COLUMN lifecycleStatus TEXT NOT NULL DEFAULT 'CLOSED'")
                 db.execSQL("ALTER TABLE trades ADD COLUMN initialPositionSize REAL NOT NULL DEFAULT 1.0")
@@ -620,11 +810,9 @@ abstract class GoldEdgeDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE trades ADD COLUMN tradeQuality TEXT NOT NULL DEFAULT 'A'")
                 db.execSQL("ALTER TABLE trades ADD COLUMN emotionalState TEXT NOT NULL DEFAULT 'Calm'")
 
-                // 2. Add v2 columns to existing strategies table
                 db.execSQL("ALTER TABLE strategies ADD COLUMN exitRules TEXT NOT NULL DEFAULT ''")
                 db.execSQL("ALTER TABLE strategies ADD COLUMN notes TEXT NOT NULL DEFAULT ''")
 
-                // 3. Create trade_exits table for multi-exit / partial exit tracking
                 db.execSQL(
                     """
                     CREATE TABLE IF NOT EXISTS `trade_exits` (
@@ -650,7 +838,6 @@ abstract class GoldEdgeDatabase : RoomDatabase() {
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_trade_exits_tradeId` ON `trade_exits` (`tradeId`)")
 
-                // 4. Create trade_screenshots table for multi-screenshot trade lifecycle attachments
                 db.execSQL(
                     """
                     CREATE TABLE IF NOT EXISTS `trade_screenshots` (
@@ -675,6 +862,69 @@ abstract class GoldEdgeDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Safe non-destructive migration from v2 to v3 (Part 12).
+         * Adds 9-category tradeClassification, Break Even / Trailing SL tracking,
+         * Gross/Costs/Net P&L and Net R fields, extraction_records audit table, and trade_notes table
+         * while preserving 100% of existing trades, partial exits, screenshots, strategies, and settings.
+         */
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE trades ADD COLUMN tradeClassification TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE trades ADD COLUMN stopLossMovedToBe INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE trades ADD COLUMN breakEvenSlPrice REAL")
+                db.execSQL("ALTER TABLE trades ADD COLUMN trailingStopLoss REAL")
+                db.execSQL("ALTER TABLE trades ADD COLUMN grossRealizedPnl REAL")
+                db.execSQL("ALTER TABLE trades ADD COLUMN commission REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE trades ADD COLUMN swap REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE trades ADD COLUMN otherCosts REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE trades ADD COLUMN netRealizedPnl REAL")
+                db.execSQL("ALTER TABLE trades ADD COLUMN netRMultiple REAL")
+                db.execSQL("ALTER TABLE trades ADD COLUMN marketConditions TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE trades ADD COLUMN screenshotTimezoneConfirmed INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_trades_strategyId` ON `trades` (`strategyId`)")
+
+                db.execSQL("ALTER TABLE trade_exits ADD COLUMN isBreakEvenExit INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE trade_exits ADD COLUMN exitType TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `extraction_records` (
+                        `id` TEXT NOT NULL,
+                        `tradeId` TEXT NOT NULL,
+                        `screenshotId` TEXT NOT NULL,
+                        `modelUsed` TEXT NOT NULL,
+                        `passCount` INTEGER NOT NULL,
+                        `rawJsonPayload` TEXT NOT NULL,
+                        `extractedFieldsCount` INTEGER NOT NULL,
+                        `calculatedFieldsCount` INTEGER NOT NULL,
+                        `missingFieldsCount` INTEGER NOT NULL,
+                        `conflictCount` INTEGER NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`tradeId`) REFERENCES `trades`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_extraction_records_tradeId` ON `extraction_records` (`tradeId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `trade_notes` (
+                        `id` TEXT NOT NULL,
+                        `tradeId` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`tradeId`) REFERENCES `trades`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_trade_notes_tradeId` ON `trade_notes` (`tradeId`)")
+            }
+        }
+
         @Volatile
         private var instance: GoldEdgeDatabase? = null
 
@@ -685,7 +935,7 @@ abstract class GoldEdgeDatabase : RoomDatabase() {
                     GoldEdgeDatabase::class.java,
                     DATABASE_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { instance = it }
             }

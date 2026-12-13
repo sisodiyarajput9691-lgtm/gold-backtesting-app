@@ -31,6 +31,7 @@ object IstTimeEngine {
     ) {
         val minuteOfDay: Int get() = hour * 60 + minute
         val yearMonth: String get() = String.format(Locale.US, "%04d-%02d", year, month)
+        val dateDdMmYyyy: String get() = String.format(Locale.US, "%02d-%02d-%04d", dayOfMonth, month, year)
         val time12Hour: String get() = formatTime12Hour(hour, minute)
         val time12HourWithSeconds: String get() = formatTime12Hour(hour, minute, second, includeSeconds = true)
     }
@@ -173,16 +174,64 @@ object IstTimeEngine {
     }
 
     /**
-     * Parses an IST date ("yyyy-MM-dd") and time (12-hour AM/PM or 24-hour "HH:mm[:ss]")
+     * Formats any canonical ("yyyy-MM-dd") or flexible date string into "DD-MM-YYYY" display format (Part 9).
+     */
+    fun formatDateDdMmYyyy(rawDate: String): String {
+        val norm = normalizeDateString(rawDate) ?: return rawDate
+        val parts = norm.split("-")
+        if (parts.size != 3) return rawDate
+        return "${parts[2]}-${parts[1]}-${parts[0]}"
+    }
+
+    /**
+     * Formats any stored time string (24h or 12h) into canonical "HH:MM:SS" 24-hour IST display format (Part 9).
+     */
+    fun formatTime24Hour(
+        rawTime: String,
+        fallbackEpochMillis: Long? = null,
+    ): String {
+        val parsed = parseTimeToHms(rawTime)
+        if (parsed != null) {
+            return String.format(Locale.US, "%02d:%02d:%02d", parsed.first, parsed.second, parsed.third)
+        }
+        if (fallbackEpochMillis != null && fallbackEpochMillis > 0L) {
+            return fromEpochMillis(fallbackEpochMillis).timeString
+        }
+        return rawTime
+    }
+
+    /**
+     * Formats date + time together as "DD-MM-YYYY HH:MM:SS IST" (Part 9).
+     */
+    fun formatDateTimeIst24(rawDate: String, rawTime: String): String {
+        val d = formatDateDdMmYyyy(rawDate)
+        val t = formatTime24Hour(rawTime)
+        return "$d $t IST"
+    }
+
+    /**
+     * Parses an IST date ("yyyy-MM-dd" or "dd-MM-yyyy") and time (12-hour AM/PM or 24-hour "HH:mm[:ss]")
      * explicitly in Asia/Kolkata timezone. Returns null if invalid.
      */
     fun parseIstDateTime(dateStr: String, timeStr: String): IstComponents? {
         val cleanDate = dateStr.trim()
         val dateParts = cleanDate.split("-")
         if (dateParts.size != 3) return null
-        val year = dateParts[0].toIntOrNull() ?: return null
-        val month = dateParts[1].toIntOrNull() ?: return null
-        val day = dateParts[2].toIntOrNull() ?: return null
+        val (year, month, day) = if (dateParts[0].length == 4) {
+            Triple(
+                dateParts[0].toIntOrNull() ?: return null,
+                dateParts[1].toIntOrNull() ?: return null,
+                dateParts[2].toIntOrNull() ?: return null,
+            )
+        } else if (dateParts[2].length == 4) {
+            Triple(
+                dateParts[2].toIntOrNull() ?: return null,
+                dateParts[1].toIntOrNull() ?: return null,
+                dateParts[0].toIntOrNull() ?: return null,
+            )
+        } else {
+            return null
+        }
         if (year !in 1970..2100 || month !in 1..12 || day !in 1..31) return null
 
         val (hour, minute, second) = parseTimeToHms(timeStr) ?: return null
@@ -201,14 +250,29 @@ object IstTimeEngine {
     }
 
     /**
-     * Parses flexible date strings (yyyy-MM-dd, dd/MM/yyyy, MM/dd/yyyy) for CSV import.
+     * Parses flexible date strings (yyyy-MM-dd, dd-MM-yyyy, dd/MM/yyyy, TradingView "10 Dec '26",
+     * MT5 "2026.12.10", etc.) into canonical storage "yyyy-MM-dd".
      */
     fun normalizeDateString(raw: String): String? {
         val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
         if (Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(trimmed)) {
             return if (parseIstDateTime(trimmed, "00:00:00") != null) trimmed else null
         }
-        val patterns = listOf("yyyy/MM/dd", "dd-MM-yyyy", "dd/MM/yyyy")
+        val patterns = listOf(
+            "yyyy/MM/dd",
+            "yyyy.MM.dd",
+            "dd-MM-yyyy",
+            "dd/MM/yyyy",
+            "dd.MM.yyyy",
+            "dd MMM ''yy",
+            "dd MMM yyyy",
+            "d MMM ''yy",
+            "d MMM yyyy",
+            "MMM dd, yyyy",
+            "MMM d, yyyy",
+            "EEE dd MMM ''yy",
+        )
         for (pattern in patterns) {
             try {
                 val sdf = SimpleDateFormat(pattern, Locale.US).apply {

@@ -351,15 +351,12 @@ private fun TradeLedgerCard(
     onDelete: () -> Unit,
 ) {
     val tradingColors = LocalTradingColors.current
-    val statusColor = when (trade.statusEnum()) {
-        TradeStatus.WIN -> tradingColors.profit
-        TradeStatus.LOSS -> tradingColors.loss
-        TradeStatus.BREAKEVEN -> tradingColors.breakeven
-    }
-    val statusContainer = when (trade.statusEnum()) {
-        TradeStatus.WIN -> tradingColors.profitContainer
-        TradeStatus.LOSS -> tradingColors.lossContainer
-        TradeStatus.BREAKEVEN -> tradingColors.goldContainer
+    val classification = trade.classificationEnum()
+    val (statusColor, statusContainer) = classificationColors(classification, tradingColors)
+    val pnlColor = when {
+        trade.actualPnl > 0.0 -> tradingColors.profit
+        trade.actualPnl < 0.0 -> tradingColors.loss
+        else -> statusColor
     }
 
     Surface(
@@ -388,7 +385,7 @@ private fun TradeLedgerCard(
                         containerColor = if (trade.directionEnum() == TradeDirection.BUY) tradingColors.profitContainer else tradingColors.lossContainer,
                     )
                     StatusPill(
-                        text = trade.statusEnum().label.uppercase(),
+                        text = classification.shortBadge,
                         color = statusColor,
                         containerColor = statusContainer,
                     )
@@ -408,7 +405,7 @@ private fun TradeLedgerCard(
                             fontFamily = MonoFontFamily,
                             fontWeight = FontWeight.Bold,
                         ),
-                        color = statusColor,
+                        color = pnlColor,
                     )
                     Text(
                         text = AnalyticsEngine.formatR(trade.rMultiple),
@@ -424,11 +421,12 @@ private fun TradeLedgerCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column {
-                    val entry12h = IstTimeEngine.formatStoredTime12Hour(trade.entryTimeIst, trade.entryEpochMillis)
-                    val exit12h = IstTimeEngine.formatStoredTime12Hour(trade.exitTimeIst, trade.exitEpochMillis)
+                Column(modifier = Modifier.weight(1f)) {
+                    val entryDateFmt = IstTimeEngine.formatDateDdMmYyyy(trade.entryDateIst)
+                    val entry24h = IstTimeEngine.formatTime24Hour(trade.entryTimeIst, trade.entryEpochMillis)
+                    val exit24h = if (trade.exitEpochMillis > 0L) IstTimeEngine.formatTime24Hour(trade.exitTimeIst, trade.exitEpochMillis) else "OPEN"
                     Text(
-                        text = "${trade.entryDateIst}  $entry12h → $exit12h IST",
+                        text = "$entryDateFmt  $entry24h → $exit24h IST",
                         style = MaterialTheme.typography.labelMedium,
                     )
                     Text(
@@ -437,19 +435,37 @@ private fun TradeLedgerCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = "Entry ${trade.entryPrice} → Exit ${trade.exitPrice} · SL ${trade.stopLoss ?: "—"} · TP ${trade.takeProfit ?: "—"}",
+                        text = "Entry ${trade.entryPrice} → Exit ${if (trade.exitPrice > 0.0) trade.exitPrice else "—"} · SL ${trade.stopLoss ?: "—"} · TP ${trade.takeProfit ?: "—"}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     val shotCount = trade.allScreenshotPaths().size
-                    if (trade.exits.isNotEmpty() || shotCount > 0) {
+                    val costsTotal = trade.totalTradingCosts()
+                    if (trade.exits.isNotEmpty() || shotCount > 0 || trade.stopLossMovedToBe || costsTotal > 0.0) {
                         Spacer(Modifier.height(4.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
                             if (trade.exits.isNotEmpty()) {
                                 StatusPill(
                                     text = "${trade.exits.size} EXIT(S) · ${trade.lifecycleStatusEnum().label.uppercase()}",
                                     color = tradingColors.info,
                                     containerColor = tradingColors.info.copy(alpha = 0.14f),
+                                )
+                            }
+                            if (trade.stopLossMovedToBe) {
+                                StatusPill(
+                                    text = "SL @ BE",
+                                    color = tradingColors.breakeven,
+                                    containerColor = tradingColors.goldContainer,
+                                )
+                            }
+                            if (costsTotal > 0.0) {
+                                StatusPill(
+                                    text = "COSTS -${AnalyticsEngine.formatCurrency(costsTotal, currencyCode)}",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
                                 )
                             }
                             if (shotCount > 0) {

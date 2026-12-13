@@ -107,7 +107,9 @@ fun ScreenshotAnalyzerScreen(
             val defaultStageOrder = listOf(
                 ScreenshotStage.SETUP,
                 ScreenshotStage.ENTRY,
+                ScreenshotStage.MANAGEMENT,
                 ScreenshotStage.PARTIAL_EXIT,
+                ScreenshotStage.FINAL_EXIT,
                 ScreenshotStage.RESULT,
             )
             uris.forEach { uri ->
@@ -129,7 +131,7 @@ fun ScreenshotAnalyzerScreen(
     ) {
         SectionHeader(
             title = "Gemini Vision Analyzer",
-            subtitle = "Upload 1–8 Trader Casa XAUUSD screenshots (Setup, Entry, Partial Exit, Result) for real AI extraction",
+            subtitle = "Upload 1–8 Trader Casa XAUUSD screenshots (Setup, Entry, Management, Partial Exit, Final Exit, Result) for multi-stage high-res AI extraction",
             badge = "GEMINI VISION",
         )
 
@@ -169,7 +171,7 @@ fun ScreenshotAnalyzerScreen(
                         )
                     }
                     Text(
-                        text = "Model: gemini-4-hydrogen (auto-failover: gemini-3.5-flash-lite) · App Check: ${appCheckDiag.providerInstalled}. Strict No-Guessing enforced — unreadable fields are marked MISSING and every trade requires your confirmation before saving.",
+                        text = "3-Stage High-Res Pipeline (2400px + Auto Crop-Zoom Retry + Geometry Cross-Validation) · Model: gemini-4-hydrogen (failover: gemini-3.5-flash-lite) · App Check: ${appCheckDiag.providerInstalled}. Unreadable fields remain MISSING — never fabricated.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -524,14 +526,16 @@ fun ScreenshotAnalyzerScreen(
                                     listOf(
                                         ScreenshotStage.SETUP,
                                         ScreenshotStage.ENTRY,
+                                        ScreenshotStage.MANAGEMENT,
                                         ScreenshotStage.PARTIAL_EXIT,
+                                        ScreenshotStage.FINAL_EXIT,
                                         ScreenshotStage.RESULT,
                                     ).forEach { stage ->
                                         FilterChip(
                                             enabled = !isAnalyzing,
                                             selected = item.stage == stage,
                                             onClick = { selections[idx] = item.copy(stage = stage) },
-                                            label = { Text(stage.label, style = MaterialTheme.typography.labelSmall) },
+                                            label = { Text(stage.label.replace(" Screenshot", ""), style = MaterialTheme.typography.labelSmall) },
                                             colors = FilterChipDefaults.filterChipColors(
                                                 selectedContainerColor = tradingColors.goldContainer,
                                                 selectedLabelColor = tradingColors.gold,
@@ -624,7 +628,7 @@ fun ScreenshotAnalyzerScreen(
                                 val t = selectedExistingTrade
                                 Text(
                                     text = if (t != null) {
-                                        "${t.tradeCode} · ${t.direction} · ${t.entryDateIst} ${IstTimeEngine.formatStoredTime12Hour(t.entryTimeIst)}"
+                                        "${t.tradeCode} · ${t.direction} · ${IstTimeEngine.formatDateDdMmYyyy(t.entryDateIst)} ${IstTimeEngine.formatTime24Hour(t.entryTimeIst, t.entryEpochMillis)} IST"
                                     } else {
                                         "Choose Existing Trade"
                                     }
@@ -640,7 +644,7 @@ fun ScreenshotAnalyzerScreen(
                                     .forEach { t ->
                                         DropdownMenuItem(
                                             text = {
-                                                Text("${t.tradeCode} · ${t.direction} · ${t.entryDateIst} · ${t.strategyName}")
+                                                Text("${t.tradeCode} · ${t.direction} · ${IstTimeEngine.formatDateDdMmYyyy(t.entryDateIst)} · ${t.strategyName}")
                                             },
                                             onClick = {
                                                 selectedExistingTrade = t
