@@ -343,12 +343,13 @@ object ScreenshotExtractionEngine {
             "app check" in lower ||
                 "appcheck" in lower ||
                 "attestation" in lower ||
+                "token is invalid" in lower ||
                 Regex("\\b403\\b").containsMatchIn(lower) ||
                 "permission_denied" in lower ||
                 "firebase_appcheck" in lower -> AiErrorInfo(
                 category = AiErrorCategory.APP_CHECK_FAILED,
-                title = "App Check Authorization Failed",
-                message = "Firebase App Check rejected the request (HTTP 403). On debug builds, ensure the registered App Check debug token is provided; on release builds, verify reCAPTCHA Enterprise / Play Integrity configuration in Firebase Console.",
+                title = "App Check Authorization Required",
+                message = "Firebase App Check rejected the request (HTTP 403). Open Settings → Debug App Check Diagnostics to copy this installation's genuine SDK debug token, register it in Firebase Console → App Check → Apps → com.aistudio.goldedge.vxkrmn → Manage debug tokens, then tap Verify App Check or Retry Gemini.",
                 technicalDetail = sanitizedDetail,
                 canRetry = true,
             )

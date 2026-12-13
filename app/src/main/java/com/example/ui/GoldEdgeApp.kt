@@ -83,6 +83,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
+import com.example.ai.FirebaseAppCheckTokenManager
 import com.example.data.GoldEdgeRepository
 import com.example.data.local.GoldEdgeDatabase
 import com.example.data.local.GoldEdgePreferencesStore
@@ -131,6 +132,7 @@ private fun GoldEdgeShell() {
                     repository = GoldEdgeRepository(database),
                     screenshotStorage = ScreenshotStorageManager(app),
                     preferencesStore = GoldEdgePreferencesStore(app),
+                    appCheckTokenManager = FirebaseAppCheckTokenManager(app.applicationContext),
                 )
             }
         },
@@ -142,6 +144,8 @@ private fun GoldEdgeShell() {
     val analyzerDraft by vm.analyzerDraft.collectAsStateWithLifecycle()
     val isAnalyzing by vm.isAnalyzingScreenshots.collectAsStateWithLifecycle()
     val analysisPhase by vm.analysisPhase.collectAsStateWithLifecycle()
+    val appCheckDiag by vm.appCheckDiagnostics.collectAsStateWithLifecycle()
+    val hasPendingRetryShots by vm.hasPendingRetryScreenshots.collectAsStateWithLifecycle()
     val storageStats by vm.storageStats.collectAsStateWithLifecycle()
     val isSaving by vm.isSaving.collectAsStateWithLifecycle()
     val snackbarMsg by vm.snackbarMessage.collectAsStateWithLifecycle()
@@ -205,6 +209,7 @@ private fun GoldEdgeShell() {
                         bundle = bundle,
                         isAnalyzing = isAnalyzing,
                         analysisPhase = analysisPhase,
+                        appCheckDiag = appCheckDiag,
                         onAnalyzeScreenshots = { urisWithStages, targetId ->
                             vm.importScreenshotUrisForDraft(urisWithStages, targetId) {
                                 currentDest = GoldEdgeDestination.SCREENSHOT_REVIEW
@@ -219,6 +224,10 @@ private fun GoldEdgeShell() {
                             vm.continueManuallyWithCurrentScreenshots {
                                 currentDest = GoldEdgeDestination.SCREENSHOT_REVIEW
                             }
+                        },
+                        onOpenAppCheckSettings = {
+                            vm.refreshAppCheckDebugTokenSnapshot()
+                            navigateTo(GoldEdgeDestination.SETTINGS)
                         },
                         onResetPhase = vm::resetAnalysisPhase,
                         onAttachOnlyToExisting = { tradeId, uris, stage ->
@@ -407,12 +416,22 @@ private fun GoldEdgeShell() {
                     GoldEdgeDestination.SETTINGS -> SettingsScreen(
                         bundle = bundle,
                         storageStats = storageStats,
+                        appCheckDiag = appCheckDiag,
+                        hasPendingRetryScreenshots = hasPendingRetryShots,
                         onSaveSettings = { vm.saveSettings(it) },
                         onToggleDemoMode = vm::setDemoMode,
                         onToggleAiStrictMode = vm::updateAiStrictNoGuessing,
                         onToggleAiDuplicateCheck = vm::updateAiAutoDuplicateCheck,
                         onCleanupOrphanScreenshots = vm::cleanupOrphanScreenshots,
                         onOpenBackupRestore = { navigateTo(GoldEdgeDestination.IMPORT_EXPORT) },
+                        onVerifyAppCheck = { vm.verifyAppCheck() },
+                        onVerifyAndRetryGemini = {
+                            vm.verifyAppCheckAndRetryGemini {
+                                currentDest = GoldEdgeDestination.SCREENSHOT_REVIEW
+                            }
+                        },
+                        onRefreshDebugTokenSnapshot = vm::refreshAppCheckDebugTokenSnapshot,
+                        onShowMessage = vm::showMessage,
                     )
                 }
             }

@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -59,8 +60,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.BuildConfig
 import com.example.ai.AiAnalysisPhase
-import com.example.ai.AppCheckStatusHolder
+import com.example.ai.AiErrorCategory
+import com.example.ai.AppCheckDiagnostics
+import com.example.ai.AppCheckVerificationState
 import com.example.analytics.IstTimeEngine
 import com.example.model.ScreenshotStage
 import com.example.model.Trade
@@ -80,9 +84,11 @@ fun ScreenshotAnalyzerScreen(
     bundle: GoldEdgeUiBundle,
     isAnalyzing: Boolean,
     analysisPhase: AiAnalysisPhase,
+    appCheckDiag: AppCheckDiagnostics,
     onAnalyzeScreenshots: (List<Pair<Uri, ScreenshotStage>>, String?) -> Unit,
     onRetryAnalysis: () -> Unit,
     onContinueManually: () -> Unit,
+    onOpenAppCheckSettings: () -> Unit,
     onResetPhase: () -> Unit,
     onAttachOnlyToExisting: (String, List<Uri>, ScreenshotStage) -> Unit,
     onCancel: () -> Unit,
@@ -92,7 +98,6 @@ fun ScreenshotAnalyzerScreen(
     var attachToExisting by remember { mutableStateOf(false) }
     var selectedExistingTrade by remember { mutableStateOf<Trade?>(null) }
     var showExistingTradeMenu by remember { mutableStateOf(false) }
-    val appCheckDiag = remember { AppCheckStatusHolder.diagnostics }
 
     val multiPhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 8)
@@ -129,18 +134,21 @@ fun ScreenshotAnalyzerScreen(
         )
 
         // Live Firebase AI Logic & App Check Status Banner
+        val appCheckFailed = appCheckDiag.verificationState == AppCheckVerificationState.FAILED
+        val bannerAccent = if (appCheckFailed) tradingColors.loss else tradingColors.profit
+        val bannerContainer = if (appCheckFailed) tradingColors.lossContainer.copy(alpha = 0.22f) else tradingColors.profitContainer.copy(alpha = 0.16f)
         TerminalCard(
-            borderColor = tradingColors.profit.copy(alpha = 0.55f),
-            containerColor = tradingColors.profitContainer.copy(alpha = 0.16f),
+            borderColor = bannerAccent.copy(alpha = 0.55f),
+            containerColor = bannerContainer,
         ) {
             Row(
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Filled.VerifiedUser,
-                    contentDescription = "Gemini Vision Active",
-                    tint = tradingColors.profit,
+                    imageVector = if (appCheckFailed) Icons.Filled.Security else Icons.Filled.VerifiedUser,
+                    contentDescription = "Gemini Vision App Check Status",
+                    tint = bannerAccent,
                     modifier = Modifier.size(20.dp),
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -149,15 +157,15 @@ fun ScreenshotAnalyzerScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = "Gemini Vision Active",
+                            text = if (appCheckFailed) "App Check Registration Needed" else "Gemini Vision Active",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
-                            color = tradingColors.profit,
+                            color = bannerAccent,
                         )
                         StatusPill(
-                            text = "FIREBASE AI LOGIC",
-                            color = tradingColors.profit,
-                            containerColor = tradingColors.profitContainer,
+                            text = appCheckDiag.verificationState.badge,
+                            color = bannerAccent,
+                            containerColor = if (appCheckFailed) tradingColors.lossContainer else tradingColors.profitContainer,
                         )
                     }
                     Text(
@@ -165,6 +173,19 @@ fun ScreenshotAnalyzerScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (appCheckFailed && BuildConfig.DEBUG) {
+                        Spacer(Modifier.height(4.dp))
+                        OutlinedButton(
+                            onClick = onOpenAppCheckSettings,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("banner_open_app_check_setup_button"),
+                        ) {
+                            Icon(Icons.Filled.Security, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Open Debug App Check Token Setup")
+                        }
+                    }
                 }
             }
         }
@@ -313,6 +334,20 @@ fun ScreenshotAnalyzerScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                        if (analysisPhase.category == AiErrorCategory.APP_CHECK_FAILED && BuildConfig.DEBUG) {
+                            OutlinedButton(
+                                onClick = onOpenAppCheckSettings,
+                                enabled = !isAnalyzing,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("open_debug_token_setup_button"),
+                            ) {
+                                Icon(Icons.Filled.Security, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Copy Debug Token & Register in Settings")
+                            }
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -331,7 +366,13 @@ fun ScreenshotAnalyzerScreen(
                                 ) {
                                     Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Retry Gemini")
+                                    Text(
+                                        if (analysisPhase.category == AiErrorCategory.APP_CHECK_FAILED) {
+                                            "Verify & Retry"
+                                        } else {
+                                            "Retry Gemini"
+                                        }
+                                    )
                                 }
                             }
                             if (analysisPhase.canContinueManually) {

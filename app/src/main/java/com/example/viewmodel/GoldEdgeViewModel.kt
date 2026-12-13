@@ -6,6 +6,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiAnalysisPhase
 import com.example.ai.AiErrorCategory
+import com.example.ai.AppCheckDiagnostics
+import com.example.ai.AppCheckStatusHolder
+import com.example.ai.AppCheckTokenManager
+import com.example.ai.AppCheckVerificationResult
+import com.example.ai.AppCheckVerificationState
 import com.example.ai.GeminiVisionScreenshotAnalyzer
 import com.example.ai.LocalAssistedScreenshotAnalyzer
 import com.example.ai.ScreenshotAnalysisResult
@@ -94,6 +99,7 @@ class GoldEdgeViewModel(
     private val preferencesStore: GoldEdgePreferencesStore? = null,
     private val screenshotAnalyzer: ScreenshotAnalyzerService = GeminiVisionScreenshotAnalyzer(),
     private val manualFallbackAnalyzer: ScreenshotAnalyzerService = LocalAssistedScreenshotAnalyzer(),
+    private val appCheckTokenManager: AppCheckTokenManager? = null,
 ) : ViewModel() {
 
     private val _filter = MutableStateFlow(AnalyticsEngine.FilterCriteria())
@@ -128,6 +134,11 @@ class GoldEdgeViewModel(
 
     private val _analyzerDraft = MutableStateFlow<ScreenshotReviewDraft?>(null)
     val analyzerDraft: StateFlow<ScreenshotReviewDraft?> = _analyzerDraft.asStateFlow()
+
+    val appCheckDiagnostics: StateFlow<AppCheckDiagnostics> = AppCheckStatusHolder.diagnosticsFlow
+
+    private val _hasPendingRetryScreenshots = MutableStateFlow(false)
+    val hasPendingRetryScreenshots: StateFlow<Boolean> = _hasPendingRetryScreenshots.asStateFlow()
 
     private var lastPreparedScreenshots: List<TradeScreenshot> = emptyList()
     private var lastTargetTradeId: String? = null
@@ -361,11 +372,90 @@ class GoldEdgeViewModel(
             }
             lastPreparedScreenshots = storedScreenshots
             lastTargetTradeId = targetExistingTradeId
+            _hasPendingRetryScreenshots.value = true
             runGeminiAnalysisInternal(
                 screenshots = storedScreenshots,
                 targetExistingTradeId = targetExistingTradeId,
                 onReady = onReady,
             )
+        }
+    }
+
+    fun refreshAppCheckDebugTokenSnapshot() {
+        appCheckTokenManager?.refreshDebugSecretSnapshot()
+    }
+
+    fun verifyAppCheck(onVerified: () -> Unit = {}) {
+        val manager = appCheckTokenManager
+        if (manager == null) {
+            showMessage("App Check verification is unavailable in this environment.")
+            return
+        }
+        viewModelScope.launch {
+            when (val result = manager.verifyAndRefreshToken(forceRefresh = true)) {
+                is AppCheckVerificationResult.Verified -> {
+                    showMessage("App Check verified! Gemini Vision is authorized.")
+                    onVerified()
+                }
+                is AppCheckVerificationResult.Failed -> {
+                    showMessage(
+                        if (result.isAuthorizationError) {
+                            "App Check still unauthorized (HTTP 403). Register the debug token in Firebase Console, then tap Verify again."
+                        } else {
+                            "App Check check failed: ${result.technicalDetail}"
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun verifyAppCheckAndRetryGemini(onReady: () -> Unit = {}) {
+        val manager = appCheckTokenManager
+        if (manager == null) {
+            retryLastScreenshotAnalysis(onReady)
+            return
+        }
+        viewModelScope.launch {
+            val shots = lastPreparedScreenshots
+            if (shots.isNotEmpty()) {
+                _isAnalyzingScreenshots.value = true
+            }
+            when (val result = manager.verifyAndRefreshToken(forceRefresh = true)) {
+                is AppCheckVerificationResult.Verified -> {
+                    if (shots.isNotEmpty()) {
+                        showMessage("App Check verified! Retrying Gemini Vision…")
+                        runGeminiAnalysisInternal(
+                            screenshots = shots,
+                            targetExistingTradeId = lastTargetTradeId,
+                            onReady = onReady,
+                        )
+                    } else {
+                        _isAnalyzingScreenshots.value = false
+                        showMessage("App Check verified! Gemini Vision is ready to scan screenshots.")
+                    }
+                }
+                is AppCheckVerificationResult.Failed -> {
+                    _isAnalyzingScreenshots.value = false
+                    if (shots.isNotEmpty()) {
+                        _analysisPhase.value = AiAnalysisPhase.Error(
+                            category = AiErrorCategory.APP_CHECK_FAILED,
+                            title = "App Check Authorization Required",
+                            message = result.message,
+                            technicalDetail = result.technicalDetail,
+                            canRetry = true,
+                            canContinueManually = true,
+                        )
+                    }
+                    showMessage(
+                        if (result.isAuthorizationError) {
+                            "App Check still unauthorized (HTTP 403). Register the debug token in Firebase Console first."
+                        } else {
+                            "App Check refresh failed: ${result.technicalDetail}"
+                        }
+                    )
+                }
+            }
         }
     }
 
@@ -378,6 +468,23 @@ class GoldEdgeViewModel(
         }
         viewModelScope.launch {
             _isAnalyzingScreenshots.value = true
+            val wasAppCheckError = (_analysisPhase.value as? AiAnalysisPhase.Error)?.category == AiErrorCategory.APP_CHECK_FAILED
+            val manager = appCheckTokenManager
+            if (manager != null && (wasAppCheckError || AppCheckStatusHolder.diagnostics.verificationState != AppCheckVerificationState.VERIFIED)) {
+                val refreshResult = manager.verifyAndRefreshToken(forceRefresh = true)
+                if (refreshResult is AppCheckVerificationResult.Failed && refreshResult.isAuthorizationError) {
+                    _isAnalyzingScreenshots.value = false
+                    _analysisPhase.value = AiAnalysisPhase.Error(
+                        category = AiErrorCategory.APP_CHECK_FAILED,
+                        title = "App Check Authorization Required",
+                        message = refreshResult.message,
+                        technicalDetail = refreshResult.technicalDetail,
+                        canRetry = true,
+                        canContinueManually = true,
+                    )
+                    return@launch
+                }
+            }
             runGeminiAnalysisInternal(
                 screenshots = shots,
                 targetExistingTradeId = lastTargetTradeId,
@@ -439,15 +546,34 @@ class GoldEdgeViewModel(
             is ScreenshotAnalysisResult.Success -> {
                 val draft = result.draft
                 _analyzerDraft.value = draft
+                _hasPendingRetryScreenshots.value = false
                 _analysisPhase.value = AiAnalysisPhase.Completed(
                     draft = draft,
                     isPartialExtraction = draft.missingFields.isNotEmpty(),
                     hasConflicts = draft.conflicts.isNotEmpty(),
                 )
+                AppCheckStatusHolder.updateDiagnostics { current ->
+                    current.copy(
+                        verificationState = AppCheckVerificationState.VERIFIED,
+                        lastVerifiedAtMillis = System.currentTimeMillis(),
+                        lastVerificationMessage = "Gemini Vision request authorized via Firebase App Check.",
+                        lastError = null,
+                    )
+                }
                 onReady()
             }
             is ScreenshotAnalysisResult.Failure -> {
                 val err = result.error
+                if (err.category == AiErrorCategory.APP_CHECK_FAILED) {
+                    appCheckTokenManager?.refreshDebugSecretSnapshot()
+                    AppCheckStatusHolder.updateDiagnostics { current ->
+                        current.copy(
+                            verificationState = AppCheckVerificationState.FAILED,
+                            lastVerificationMessage = err.message,
+                            lastError = err.technicalDetail,
+                        )
+                    }
+                }
                 _analysisPhase.value = AiAnalysisPhase.Error(
                     category = err.category,
                     title = err.title,

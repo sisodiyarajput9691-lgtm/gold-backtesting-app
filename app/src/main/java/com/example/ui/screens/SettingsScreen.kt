@@ -41,13 +41,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import com.example.ai.AppCheckStatusHolder
+import com.example.BuildConfig
+import com.example.ai.AppCheckDiagnostics
+import com.example.ai.AppCheckVerificationState
 import com.example.analytics.IstTimeEngine
 import com.example.data.local.ScreenshotStorageManager
 import com.example.model.BreakevenMode
 import com.example.model.TimeBucketMode
 import com.example.model.UserSettings
 import com.example.model.WinRateDenominatorMode
+import com.example.ui.components.DebugAppCheckDiagnosticCard
 import com.example.ui.components.IstTimePickerDialog
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
@@ -59,12 +62,18 @@ import com.example.viewmodel.GoldEdgeUiBundle
 fun SettingsScreen(
     bundle: GoldEdgeUiBundle,
     storageStats: ScreenshotStorageManager.StorageStats,
+    appCheckDiag: AppCheckDiagnostics,
+    hasPendingRetryScreenshots: Boolean,
     onSaveSettings: (UserSettings) -> Unit,
     onToggleDemoMode: (Boolean) -> Unit,
     onToggleAiStrictMode: (Boolean) -> Unit,
     onToggleAiDuplicateCheck: (Boolean) -> Unit,
     onCleanupOrphanScreenshots: () -> Unit,
     onOpenBackupRestore: () -> Unit,
+    onVerifyAppCheck: () -> Unit,
+    onVerifyAndRetryGemini: () -> Unit,
+    onRefreshDebugTokenSnapshot: () -> Unit,
+    onShowMessage: (String) -> Unit,
 ) {
     val tradingColors = LocalTradingColors.current
     val s = bundle.settings
@@ -103,6 +112,18 @@ fun SettingsScreen(
             title = "Journal & Analytics Settings",
             subtitle = "Stored locally with Room SQLite · Timezone fixed to Asia/Kolkata (IST, UTC+05:30)",
         )
+
+        // DEBUG-ONLY Phone-Friendly App Check Token Setup (strictly omitted in release builds)
+        if (BuildConfig.DEBUG) {
+            DebugAppCheckDiagnosticCard(
+                diagnostics = appCheckDiag,
+                hasPendingRetryScreenshots = hasPendingRetryScreenshots,
+                onVerifyAppCheck = onVerifyAppCheck,
+                onVerifyAndRetryGemini = onVerifyAndRetryGemini,
+                onRefreshSnapshot = onRefreshDebugTokenSnapshot,
+                onShowMessage = onShowMessage,
+            )
+        }
 
         // Account & Risk Defaults
         TerminalCard(modifier = Modifier.fillMaxWidth()) {
@@ -338,7 +359,6 @@ fun SettingsScreen(
                 }
                 StatusPill("GEMINI VISION", tradingColors.profit, tradingColors.profitContainer)
             }
-            val diag = remember { AppCheckStatusHolder.diagnostics }
             Spacer(Modifier.height(6.dp))
             Text(
                 text = "Live Gemini Vision active via Firebase AI Logic (Primary: gemini-4-hydrogen · Failover: gemini-3.5-flash-lite). No API key embedded in APK; no Google Sign-In or Firestore required.",
@@ -347,9 +367,14 @@ fun SettingsScreen(
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "App Check: ${diag.providerInstalled}" + (diag.lastError?.let { " · Diagnostic: $it" } ?: " · Ready"),
+                text = "App Check: ${appCheckDiag.providerInstalled} · ${appCheckDiag.verificationState.badge}" +
+                    (appCheckDiag.lastError?.takeIf { appCheckDiag.verificationState == AppCheckVerificationState.FAILED }?.let { " · $it" } ?: ""),
                 style = MaterialTheme.typography.labelSmall,
-                color = if (diag.lastError != null) tradingColors.loss else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = when (appCheckDiag.verificationState) {
+                    AppCheckVerificationState.VERIFIED -> tradingColors.profit
+                    AppCheckVerificationState.FAILED -> tradingColors.loss
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
             )
             Spacer(Modifier.height(10.dp))
             Row(

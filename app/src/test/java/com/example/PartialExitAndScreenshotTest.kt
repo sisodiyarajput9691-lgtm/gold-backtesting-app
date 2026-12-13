@@ -525,5 +525,101 @@ class PartialExitAndScreenshotTest {
         // AppCheckStatusHolder initializes safely without crashing in offline JVM environment
         assertNotNull(com.example.ai.AppCheckStatusHolder.diagnostics)
     }
+
+    @Test
+    fun `App Check diagnostics enforce release-build redaction, SDK store contract, and invalid-token 403 classification`() {
+        val sampleUuid = "a1b2c3d4-e5f6-4789-abcd-0123456789ef"
+
+        // 1. Official Firebase DebugAppCheckProvider SharedPreferences store naming contract
+        assertEquals(
+            "com.google.firebase.appcheck.debug.store.DEFAULT+appId",
+            com.example.ai.AppCheckContract.debugStoreName("DEFAULT+appId"),
+        )
+        assertTrue(com.example.ai.AppCheckContract.isValidDebugTokenFormat(sampleUuid))
+        assertFalse(com.example.ai.AppCheckContract.isValidDebugTokenFormat("not-a-valid-uuid"))
+        assertFalse(com.example.ai.AppCheckContract.isValidDebugTokenFormat(""))
+
+        // 2. Debug build preserves SDK-captured token; Release build unconditionally strips it
+        val debugDiag = com.example.ai.AppCheckDiagnostics(
+            firebaseInitialized = true,
+            isDebugBuild = true,
+            packageName = "com.aistudio.goldedge.vxkrmn",
+            providerInstalled = "DebugAppCheckProviderFactory (Debug Build)",
+            debugTokenInjectedFromIntent = false,
+            debugSecretToken = sampleUuid,
+            debugTokenSource = com.example.ai.DebugTokenSource.SDK_GENERATED,
+            verificationState = com.example.ai.AppCheckVerificationState.FAILED,
+        )
+        val sanitizedDebug = debugDiag.sanitizeForBuild(isDebug = true)
+        assertEquals(sampleUuid, sanitizedDebug.debugSecretToken)
+        assertEquals(com.example.ai.DebugTokenSource.SDK_GENERATED, sanitizedDebug.debugTokenSource)
+
+        val sanitizedRelease = debugDiag.sanitizeForBuild(isDebug = false)
+        assertFalse(sanitizedRelease.isDebugBuild)
+        assertNull(sanitizedRelease.debugSecretToken)
+        assertFalse(sanitizedRelease.debugTokenInjectedFromIntent)
+        assertEquals(com.example.ai.DebugTokenSource.NONE, sanitizedRelease.debugTokenSource)
+
+        // 3. Exact production error string "Firebase App Check token is invalid." classifies as APP_CHECK_FAILED
+        assertTrue(com.example.ai.AppCheckContract.isAuthorizationFailureMessage("Firebase App Check token is invalid."))
+        val classified = ScreenshotExtractionEngine.classifyAiError(
+            errorClassName = "ServerException",
+            rawMessage = "Firebase App Check token is invalid.",
+        )
+        assertEquals(com.example.ai.AiErrorCategory.APP_CHECK_FAILED, classified.category)
+        assertTrue(classified.canRetry)
+        assertTrue(classified.message.contains("com.aistudio.goldedge.vxkrmn"))
+        assertTrue(classified.message.contains("Manage debug tokens"))
+    }
+
+    @Test
+    fun `AppCheckStatusHolder reactive flow tracks verification failure and recovery cleanly`() = runTest {
+        val sampleUuid = "11223344-5566-4778-99aa-bbccddeeff00"
+        val initial = com.example.ai.AppCheckDiagnostics(
+            firebaseInitialized = true,
+            isDebugBuild = true,
+            providerInstalled = "DebugAppCheckProviderFactory (Debug Build)",
+            debugSecretToken = sampleUuid,
+            debugTokenSource = com.example.ai.DebugTokenSource.SDK_GENERATED,
+            verificationState = com.example.ai.AppCheckVerificationState.FAILED,
+            lastError = "Firebase App Check token is invalid.",
+        )
+
+        com.example.ai.AppCheckStatusHolder.resetForTest(initial)
+        assertEquals(
+            com.example.ai.AppCheckVerificationState.FAILED,
+            com.example.ai.AppCheckStatusHolder.diagnosticsFlow.value.verificationState,
+        )
+
+        // Simulate successful App Check force-refresh verification after Firebase Console registration
+        val fakeManager = object : com.example.ai.AppCheckTokenManager {
+            var refreshCalls = 0
+            override suspend fun verifyAndRefreshToken(forceRefresh: Boolean): com.example.ai.AppCheckVerificationResult {
+                refreshCalls++
+                assertTrue(forceRefresh)
+                com.example.ai.AppCheckStatusHolder.updateDiagnostics(isDebugBuild = true) { current ->
+                    current.copy(
+                        verificationState = com.example.ai.AppCheckVerificationState.VERIFIED,
+                        tokenExpireTimeMillis = 1_800_000_000_000L,
+                        lastError = null,
+                        lastVerificationMessage = "Verified",
+                    )
+                }
+                return com.example.ai.AppCheckVerificationResult.Verified(1_800_000_000_000L)
+            }
+
+            override fun refreshDebugSecretSnapshot() = Unit
+        }
+
+        val result = fakeManager.verifyAndRefreshToken(forceRefresh = true)
+        assertTrue(result is com.example.ai.AppCheckVerificationResult.Verified)
+        assertEquals(1, fakeManager.refreshCalls)
+        assertEquals(
+            com.example.ai.AppCheckVerificationState.VERIFIED,
+            com.example.ai.AppCheckStatusHolder.diagnosticsFlow.value.verificationState,
+        )
+        assertNull(com.example.ai.AppCheckStatusHolder.diagnosticsFlow.value.lastError)
+    }
 }
+
 
