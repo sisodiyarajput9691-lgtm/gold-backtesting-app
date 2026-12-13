@@ -4,7 +4,11 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.AiAnalysisPhase
+import com.example.ai.AiErrorCategory
+import com.example.ai.GeminiVisionScreenshotAnalyzer
 import com.example.ai.LocalAssistedScreenshotAnalyzer
+import com.example.ai.ScreenshotAnalysisResult
 import com.example.ai.ScreenshotAnalyzerService
 import com.example.ai.ScreenshotReviewDraft
 import com.example.analytics.AnalyticsEngine
@@ -88,7 +92,8 @@ class GoldEdgeViewModel(
     private val repository: GoldEdgeRepository,
     private val screenshotStorage: ScreenshotStorageManager? = null,
     private val preferencesStore: GoldEdgePreferencesStore? = null,
-    private val screenshotAnalyzer: ScreenshotAnalyzerService = LocalAssistedScreenshotAnalyzer(),
+    private val screenshotAnalyzer: ScreenshotAnalyzerService = GeminiVisionScreenshotAnalyzer(),
+    private val manualFallbackAnalyzer: ScreenshotAnalyzerService = LocalAssistedScreenshotAnalyzer(),
 ) : ViewModel() {
 
     private val _filter = MutableStateFlow(AnalyticsEngine.FilterCriteria())
@@ -118,8 +123,14 @@ class GoldEdgeViewModel(
     private val _isAnalyzingScreenshots = MutableStateFlow(false)
     val isAnalyzingScreenshots: StateFlow<Boolean> = _isAnalyzingScreenshots.asStateFlow()
 
+    private val _analysisPhase = MutableStateFlow<AiAnalysisPhase>(AiAnalysisPhase.Ready)
+    val analysisPhase: StateFlow<AiAnalysisPhase> = _analysisPhase.asStateFlow()
+
     private val _analyzerDraft = MutableStateFlow<ScreenshotReviewDraft?>(null)
     val analyzerDraft: StateFlow<ScreenshotReviewDraft?> = _analyzerDraft.asStateFlow()
+
+    private var lastPreparedScreenshots: List<TradeScreenshot> = emptyList()
+    private var lastTargetTradeId: String? = null
 
     private val _storageStats = MutableStateFlow(ScreenshotStorageManager.StorageStats())
     val storageStats: StateFlow<ScreenshotStorageManager.StorageStats> = _storageStats.asStateFlow()
@@ -316,8 +327,10 @@ class GoldEdgeViewModel(
         val storage = screenshotStorage
         viewModelScope.launch {
             _isAnalyzingScreenshots.value = true
+            val total = urisWithStages.size
             val storedScreenshots = mutableListOf<TradeScreenshot>()
-            urisWithStages.forEach { (uri, stage) ->
+            urisWithStages.forEachIndexed { idx, (uri, stage) ->
+                _analysisPhase.value = AiAnalysisPhase.PreparingScreenshots(current = idx + 1, total = total)
                 if (storage != null) {
                     storage.importFromUri(uri = uri, stage = stage).onSuccess { shot ->
                         storedScreenshots.add(shot)
@@ -336,22 +349,114 @@ class GoldEdgeViewModel(
             }
             if (storedScreenshots.isEmpty()) {
                 _isAnalyzingScreenshots.value = false
-                showMessage("Could not read selected image file(s). Try PNG, JPG, or WebP images.")
+                _analysisPhase.value = AiAnalysisPhase.Error(
+                    category = AiErrorCategory.INVALID_IMAGE,
+                    title = "Could Not Read Screenshot File(s)",
+                    message = "Please select valid PNG, JPG, or WebP screenshots under 15 MB.",
+                    technicalDetail = "Zero images were successfully copied into private storage.",
+                    canRetry = false,
+                    canContinueManually = false,
+                )
                 return@launch
             }
-            val bundleNow = uiBundle.value
-            val draft = screenshotAnalyzer.analyzeScreenshots(
+            lastPreparedScreenshots = storedScreenshots
+            lastTargetTradeId = targetExistingTradeId
+            runGeminiAnalysisInternal(
                 screenshots = storedScreenshots,
+                targetExistingTradeId = targetExistingTradeId,
+                onReady = onReady,
+            )
+        }
+    }
+
+    fun retryLastScreenshotAnalysis(onReady: () -> Unit = {}) {
+        val shots = lastPreparedScreenshots
+        if (shots.isEmpty()) {
+            _analysisPhase.value = AiAnalysisPhase.Ready
+            showMessage("Select screenshots first to run Gemini Vision.")
+            return
+        }
+        viewModelScope.launch {
+            _isAnalyzingScreenshots.value = true
+            runGeminiAnalysisInternal(
+                screenshots = shots,
+                targetExistingTradeId = lastTargetTradeId,
+                onReady = onReady,
+            )
+        }
+    }
+
+    fun continueManuallyWithCurrentScreenshots(onReady: () -> Unit = {}) {
+        val shots = lastPreparedScreenshots
+        if (shots.isEmpty()) {
+            showMessage("No screenshots available for manual entry.")
+            return
+        }
+        viewModelScope.launch {
+            _isAnalyzingScreenshots.value = true
+            val bundleNow = uiBundle.value
+            val result = manualFallbackAnalyzer.analyzeScreenshots(
+                screenshots = shots,
                 existingTrades = bundleNow.allTrades,
                 settings = bundleNow.settings,
-                targetExistingTradeId = targetExistingTradeId,
+                targetExistingTradeId = lastTargetTradeId,
                 strictNoGuessing = bundleNow.appPreferences.aiStrictNoGuessingMode,
                 autoDuplicateCheck = bundleNow.appPreferences.aiAutoDuplicateCheck,
             )
-            _analyzerDraft.value = draft
             _isAnalyzingScreenshots.value = false
-            refreshStorageStats()
-            onReady()
+            if (result is ScreenshotAnalysisResult.Success) {
+                _analyzerDraft.value = result.draft
+                _analysisPhase.value = AiAnalysisPhase.Completed(
+                    draft = result.draft,
+                    isPartialExtraction = true,
+                    hasConflicts = false,
+                )
+                refreshStorageStats()
+                onReady()
+            }
+        }
+    }
+
+    private suspend fun runGeminiAnalysisInternal(
+        screenshots: List<TradeScreenshot>,
+        targetExistingTradeId: String?,
+        onReady: () -> Unit,
+    ) {
+        val bundleNow = uiBundle.value
+        val result = screenshotAnalyzer.analyzeScreenshots(
+            screenshots = screenshots,
+            existingTrades = bundleNow.allTrades,
+            settings = bundleNow.settings,
+            targetExistingTradeId = targetExistingTradeId,
+            strictNoGuessing = bundleNow.appPreferences.aiStrictNoGuessingMode,
+            autoDuplicateCheck = bundleNow.appPreferences.aiAutoDuplicateCheck,
+            onProgress = { phase -> _analysisPhase.value = phase },
+        )
+        _isAnalyzingScreenshots.value = false
+        refreshStorageStats()
+
+        when (result) {
+            is ScreenshotAnalysisResult.Success -> {
+                val draft = result.draft
+                _analyzerDraft.value = draft
+                _analysisPhase.value = AiAnalysisPhase.Completed(
+                    draft = draft,
+                    isPartialExtraction = draft.missingFields.isNotEmpty(),
+                    hasConflicts = draft.conflicts.isNotEmpty(),
+                )
+                onReady()
+            }
+            is ScreenshotAnalysisResult.Failure -> {
+                val err = result.error
+                _analysisPhase.value = AiAnalysisPhase.Error(
+                    category = err.category,
+                    title = err.title,
+                    message = err.message,
+                    technicalDetail = err.technicalDetail,
+                    canRetry = err.canRetry,
+                    canContinueManually = true,
+                )
+            }
         }
     }
 
@@ -373,20 +478,30 @@ class GoldEdgeViewModel(
                 }
             }
             val combined = current.screenshots + added
+            lastPreparedScreenshots = combined
             val bundleNow = uiBundle.value
-            val refreshed = screenshotAnalyzer.analyzeScreenshots(
+            val result = screenshotAnalyzer.analyzeScreenshots(
                 screenshots = combined,
                 existingTrades = bundleNow.allTrades,
                 settings = bundleNow.settings,
                 targetExistingTradeId = current.targetExistingTradeId,
                 strictNoGuessing = bundleNow.appPreferences.aiStrictNoGuessingMode,
                 autoDuplicateCheck = bundleNow.appPreferences.aiAutoDuplicateCheck,
+                onProgress = { phase -> _analysisPhase.value = phase },
             )
-            _analyzerDraft.value = refreshed
             _isAnalyzingScreenshots.value = false
             refreshStorageStats()
-            if (added.isNotEmpty()) {
-                showMessage("Added ${added.size} screenshot(s) to this trade review")
+            when (result) {
+                is ScreenshotAnalysisResult.Success -> {
+                    _analyzerDraft.value = result.draft
+                    if (added.isNotEmpty()) {
+                        showMessage("Re-analyzed ${combined.size} screenshot(s) with Gemini Vision")
+                    }
+                }
+                is ScreenshotAnalysisResult.Failure -> {
+                    _analyzerDraft.value = current.copy(screenshots = combined)
+                    showMessage("Added ${added.size} screenshot(s), but Gemini re-analysis failed: ${result.error.title}")
+                }
             }
         }
     }
@@ -406,6 +521,11 @@ class GoldEdgeViewModel(
 
     fun clearAnalyzerDraft() {
         _analyzerDraft.value = null
+        _analysisPhase.value = AiAnalysisPhase.Ready
+    }
+
+    fun resetAnalysisPhase() {
+        _analysisPhase.value = AiAnalysisPhase.Ready
     }
 
     suspend fun copyScreenshotsToPrivateStorage(

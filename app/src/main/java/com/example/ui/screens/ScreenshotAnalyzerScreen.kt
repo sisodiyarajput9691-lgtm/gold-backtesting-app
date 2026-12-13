@@ -23,10 +23,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -36,6 +40,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -54,6 +59,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.ai.AiAnalysisPhase
+import com.example.ai.AppCheckStatusHolder
 import com.example.analytics.IstTimeEngine
 import com.example.model.ScreenshotStage
 import com.example.model.Trade
@@ -72,7 +79,11 @@ private data class PendingScreenshotSelection(
 fun ScreenshotAnalyzerScreen(
     bundle: GoldEdgeUiBundle,
     isAnalyzing: Boolean,
+    analysisPhase: AiAnalysisPhase,
     onAnalyzeScreenshots: (List<Pair<Uri, ScreenshotStage>>, String?) -> Unit,
+    onRetryAnalysis: () -> Unit,
+    onContinueManually: () -> Unit,
+    onResetPhase: () -> Unit,
     onAttachOnlyToExisting: (String, List<Uri>, ScreenshotStage) -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -81,11 +92,13 @@ fun ScreenshotAnalyzerScreen(
     var attachToExisting by remember { mutableStateOf(false) }
     var selectedExistingTrade by remember { mutableStateOf<Trade?>(null) }
     var showExistingTradeMenu by remember { mutableStateOf(false) }
+    val appCheckDiag = remember { AppCheckStatusHolder.diagnostics }
 
     val multiPhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 8)
     ) { uris ->
         if (uris.isNotEmpty()) {
+            onResetPhase()
             val defaultStageOrder = listOf(
                 ScreenshotStage.SETUP,
                 ScreenshotStage.ENTRY,
@@ -105,28 +118,29 @@ fun ScreenshotAnalyzerScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+            .padding(16.dp)
+            .testTag("screenshot_analyzer_screen"),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         SectionHeader(
-            title = "AI Screenshot Analyzer",
-            subtitle = "Upload 1–8 XAUUSD screenshots (Setup, Entry, Partial Exit, Result) to prepare one verified trade",
-            badge = "MULTI-SHOT",
+            title = "Gemini Vision Analyzer",
+            subtitle = "Upload 1–8 Trader Casa XAUUSD screenshots (Setup, Entry, Partial Exit, Result) for real AI extraction",
+            badge = "GEMINI VISION",
         )
 
-        // Honest AI Engine Status Banner
+        // Live Firebase AI Logic & App Check Status Banner
         TerminalCard(
-            borderColor = tradingColors.gold.copy(alpha = 0.5f),
-            containerColor = tradingColors.goldContainer.copy(alpha = 0.22f),
+            borderColor = tradingColors.profit.copy(alpha = 0.55f),
+            containerColor = tradingColors.profitContainer.copy(alpha = 0.16f),
         ) {
             Row(
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Info,
-                    contentDescription = "AI Engine Status",
-                    tint = tradingColors.gold,
+                    imageVector = Icons.Filled.VerifiedUser,
+                    contentDescription = "Gemini Vision Active",
+                    tint = tradingColors.profit,
                     modifier = Modifier.size(20.dp),
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -135,22 +149,206 @@ fun ScreenshotAnalyzerScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = "Strict No-Guessing Pipeline Active",
+                            text = "Gemini Vision Active",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
-                            color = tradingColors.gold,
+                            color = tradingColors.profit,
                         )
                         StatusPill(
-                            text = "LOCAL ASSISTED",
-                            color = tradingColors.gold,
-                            containerColor = tradingColors.goldContainer,
+                            text = "FIREBASE AI LOGIC",
+                            color = tradingColors.profit,
+                            containerColor = tradingColors.profitContainer,
                         )
                     }
                     Text(
-                        text = "Live Gemini Vision extraction requires authorizing Firebase AI Logic. Until authorized, GOLD EDGE never invents or guesses chart prices — it copies your screenshots into private storage, runs SHA-256 duplicate checks, and prepares a structured review form for your confirmation.",
+                        text = "Model: gemini-4-hydrogen (auto-failover: gemini-3.5-flash-lite) · App Check: ${appCheckDiag.providerInstalled}. Strict No-Guessing enforced — unreadable fields are marked MISSING and every trade requires your confirmation before saving.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+        }
+
+        // Real-Time Analysis Progress & Error State Card (Never fakes 100%)
+        when (analysisPhase) {
+            is AiAnalysisPhase.Ready -> Unit
+
+            is AiAnalysisPhase.PreparingScreenshots -> {
+                TerminalCard(
+                    borderColor = tradingColors.gold,
+                    containerColor = tradingColors.goldContainer.copy(alpha = 0.22f),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = tradingColors.gold,
+                            )
+                            Text(
+                                text = "Uploading & Validating Screenshot ${analysisPhase.current} of ${analysisPhase.total}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = tradingColors.gold,
+                            )
+                        }
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(4.dp)),
+                            color = tradingColors.gold,
+                        )
+                        Text(
+                            text = "Copying into private storage, verifying image format/size, and computing SHA-256 duplicate fingerprint…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            is AiAnalysisPhase.AnalyzingWithGemini -> {
+                TerminalCard(
+                    borderColor = tradingColors.info,
+                    containerColor = tradingColors.info.copy(alpha = 0.14f),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = tradingColors.info,
+                            )
+                            Text(
+                                text = "Gemini Analyzing Screenshot ${analysisPhase.current} of ${analysisPhase.total}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = tradingColors.info,
+                            )
+                        }
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(4.dp)),
+                            color = tradingColors.info,
+                        )
+                        Text(
+                            text = "Streaming structured JSON from ${analysisPhase.modelName}" +
+                                (analysisPhase.stageLabel.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: "") +
+                                " — reading chart price levels, timestamps, and order labels…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            is AiAnalysisPhase.Completed -> {
+                TerminalCard(
+                    borderColor = if (analysisPhase.hasConflicts) tradingColors.breakeven else tradingColors.profit,
+                    containerColor = tradingColors.profitContainer.copy(alpha = 0.18f),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = tradingColors.profit, modifier = Modifier.size(20.dp))
+                        Text(
+                            text = when {
+                                analysisPhase.hasConflicts -> "Analysis completed with conflicting values — review required."
+                                analysisPhase.isPartialExtraction -> "Partial extraction completed — review & complete missing fields."
+                                else -> "Gemini Vision analysis completed."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+
+            is AiAnalysisPhase.Error -> {
+                TerminalCard(
+                    borderColor = tradingColors.loss,
+                    containerColor = tradingColors.lossContainer.copy(alpha = 0.28f),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.ErrorOutline,
+                                contentDescription = "Analysis error",
+                                tint = tradingColors.loss,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                text = analysisPhase.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = tradingColors.loss,
+                                modifier = Modifier.weight(1f),
+                            )
+                            StatusPill(
+                                text = analysisPhase.category.badge,
+                                color = tradingColors.loss,
+                                containerColor = tradingColors.lossContainer,
+                            )
+                        }
+                        Text(
+                            text = analysisPhase.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        if (analysisPhase.technicalDetail.isNotBlank()) {
+                            Text(
+                                text = "Diagnostic: ${analysisPhase.technicalDetail}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (analysisPhase.canRetry) {
+                                Button(
+                                    onClick = onRetryAnalysis,
+                                    enabled = !isAnalyzing,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = tradingColors.gold,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("retry_gemini_analysis_button"),
+                                ) {
+                                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Retry Gemini")
+                                }
+                            }
+                            if (analysisPhase.canContinueManually) {
+                                OutlinedButton(
+                                    onClick = onContinueManually,
+                                    enabled = !isAnalyzing,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("continue_manual_review_button"),
+                                ) {
+                                    Icon(Icons.Filled.EditNote, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Enter Manually")
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -164,7 +362,7 @@ fun ScreenshotAnalyzerScreen(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = "Supports PNG, JPG, JPEG, and WebP via Android Photo Picker (no broad storage permission required). Multiple screenshots combine into ONE trade lifecycle.",
+                    text = "Supports PNG, JPG, JPEG, and WebP via Android Photo Picker (max 15 MB per image). Multiple screenshots from one trade are analyzed individually and merged into ONE verified trade.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -173,6 +371,7 @@ fun ScreenshotAnalyzerScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Button(
+                        enabled = !isAnalyzing,
                         onClick = {
                             multiPhotoPicker.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -192,7 +391,11 @@ fun ScreenshotAnalyzerScreen(
                     }
                     if (selections.isNotEmpty()) {
                         OutlinedButton(
-                            onClick = { selections.clear() },
+                            enabled = !isAnalyzing,
+                            onClick = {
+                                selections.clear()
+                                onResetPhase()
+                            },
                             modifier = Modifier.testTag("clear_screenshots_button"),
                         ) {
                             Text("Clear")
@@ -259,6 +462,7 @@ fun ScreenshotAnalyzerScreen(
                                         )
                                     }
                                     IconButton(
+                                        enabled = !isAnalyzing,
                                         onClick = { selections.removeAt(idx) },
                                         modifier = Modifier.testTag("remove_shot_$idx"),
                                     ) {
@@ -283,6 +487,7 @@ fun ScreenshotAnalyzerScreen(
                                         ScreenshotStage.RESULT,
                                     ).forEach { stage ->
                                         FilterChip(
+                                            enabled = !isAnalyzing,
                                             selected = item.stage == stage,
                                             onClick = { selections[idx] = item.copy(stage = stage) },
                                             label = { Text(stage.label, style = MaterialTheme.typography.labelSmall) },
@@ -314,11 +519,11 @@ fun ScreenshotAnalyzerScreen(
                         modifier = Modifier.size(40.dp),
                     )
                     Text(
-                        text = "No screenshots selected yet",
+                        text = "Ready to analyze",
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Text(
-                        text = "Pick your TradingView / MT5 / broker XAUUSD screenshots to start.",
+                        text = "Pick your Trader Casa / TradingView / MT5 XAUUSD screenshots to start.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -337,6 +542,7 @@ fun ScreenshotAnalyzerScreen(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
+                            enabled = !isAnalyzing,
                             selected = !attachToExisting,
                             onClick = {
                                 attachToExisting = false
@@ -349,6 +555,7 @@ fun ScreenshotAnalyzerScreen(
                             ),
                         )
                         FilterChip(
+                            enabled = !isAnalyzing,
                             selected = attachToExisting,
                             onClick = {
                                 attachToExisting = true
@@ -367,6 +574,7 @@ fun ScreenshotAnalyzerScreen(
                     if (attachToExisting) {
                         Box {
                             OutlinedButton(
+                                enabled = !isAnalyzing,
                                 onClick = { showExistingTradeMenu = true },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -412,6 +620,7 @@ fun ScreenshotAnalyzerScreen(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             OutlinedButton(
+                enabled = !isAnalyzing,
                 onClick = onCancel,
                 modifier = Modifier
                     .weight(0.35f)
@@ -453,11 +662,11 @@ fun ScreenshotAnalyzerScreen(
                         color = MaterialTheme.colorScheme.onPrimary,
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("Preparing...")
+                    Text("Analyzing…")
                 } else {
                     Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(if (attachToExisting) "Attach Screenshots" else "Analyze & Review")
+                    Text(if (attachToExisting) "Attach Screenshots" else "Analyze with Gemini")
                 }
             }
         }

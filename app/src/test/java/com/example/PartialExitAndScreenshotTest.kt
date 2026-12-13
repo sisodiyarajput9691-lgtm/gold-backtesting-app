@@ -369,11 +369,13 @@ class PartialExitAndScreenshotTest {
             stage = ScreenshotStage.SETUP.name,
             sha256Hash = "hash_unique",
         )
-        val draft = analyzer.analyzeScreenshots(
+        val result = analyzer.analyzeScreenshots(
             screenshots = listOf(shot),
             existingTrades = emptyList(),
             settings = UserSettings(),
         )
+        assertTrue(result is com.example.ai.ScreenshotAnalysisResult.Success)
+        val draft = (result as com.example.ai.ScreenshotAnalysisResult.Success).draft
 
         assertNull(draft.symbol)
         assertNull(draft.direction)
@@ -385,6 +387,143 @@ class PartialExitAndScreenshotTest {
         assertNull(draft.tradeDateIst)
         assertNull(draft.entryTimeIst)
         assertEquals(ScreenshotExtractionEngine.ALL_TRACKED_FIELDS.size, draft.missingFields.size)
-        assertTrue(draft.aiStatusTitle.contains("Not Yet Enabled", ignoreCase = true))
+        assertTrue(draft.aiStatusTitle.contains("Manual Review", ignoreCase = true))
+    }
+
+    @Test
+    fun `v3_0 Trader Casa vision schema parses full chart & journal fields and tracks per-screenshot evidence`() {
+        val entryShotJson = """
+            {
+              "symbol": "XAUUSD",
+              "direction": "SELL",
+              "entry_price": 2684.50,
+              "stop_loss": 2689.50,
+              "take_profit": 2669.50,
+              "position_size": 0.4,
+              "risk_percent": 1.0,
+              "risk_reward_ratio": 3.0,
+              "trade_date": "2026-12-12",
+              "entry_time": "01:30 PM",
+              "timeframe": "M5",
+              "screenshot_type": "ENTRY",
+              "visible_price_levels": ["Asia High 2685.10", "PDH 2688.00"],
+              "chart_markers": ["Short Position Tool @ 2684.50"],
+              "setup_quality": "A+",
+              "strategy_name": "Trader Casa",
+              "emotional_state": "Focused",
+              "confidence": {
+                "symbol": "HIGH",
+                "direction": "HIGH",
+                "entry_price": "HIGH",
+                "stop_loss": "HIGH",
+                "take_profit": "HIGH",
+                "risk_percent": "MEDIUM"
+              },
+              "field_evidence": {
+                "entry_price": "Short position tool entry line 2684.50",
+                "stop_loss": "Red SL box 2689.50"
+              }
+            }
+        """.trimIndent()
+
+        val resultShotJson = """
+            {
+              "symbol": "XAUUSD",
+              "direction": "SELL",
+              "exit_price": 2674.50,
+              "exit_time": "02:45 PM",
+              "profit_loss": 200.0,
+              "realized_r": 2.0,
+              "screenshot_type": "RESULT",
+              "trade_notes": "Closed at 2R London liquidity target",
+              "confidence": {
+                "exit_price": "HIGH",
+                "profit_loss": "HIGH",
+                "realized_r": "HIGH"
+              },
+              "field_evidence": {
+                "exit_price": "Exit marker at 2674.50",
+                "profit_loss": "Terminal closed P&L +200.00"
+              }
+            }
+        """.trimIndent()
+
+        val ext1 = ScreenshotExtractionEngine.parseStructuredJson(entryShotJson, 0).getOrThrow()
+        val ext2 = ScreenshotExtractionEngine.parseStructuredJson(resultShotJson, 1).getOrThrow()
+
+        val shots = listOf(
+            TradeScreenshot(id = "e1", localPath = "/app/e1.png", stage = ScreenshotStage.ENTRY.name, sha256Hash = "h1"),
+            TradeScreenshot(id = "r1", localPath = "/app/r1.png", stage = ScreenshotStage.RESULT.name, sha256Hash = "h2"),
+        )
+
+        val draft = ScreenshotExtractionEngine.mergeMultiScreenshotExtractions(
+            screenshots = shots,
+            extractions = listOf(ext1, ext2),
+            existingTrades = emptyList(),
+            settings = UserSettings(),
+        )
+
+        assertEquals("XAUUSD", draft.symbol)
+        assertEquals(TradeDirection.SELL, draft.direction)
+        assertEquals(2684.50, draft.entryPrice!!, 0.001)
+        assertEquals(2674.50, draft.exitPrice!!, 0.001)
+        assertEquals(1.0, draft.riskPercent!!, 0.001)
+        assertEquals(2.0, draft.extractedRealizedR!!, 0.001)
+        assertEquals("A+", draft.setupQuality)
+        assertEquals("Trader Casa", draft.strategyName)
+        assertEquals("Focused", draft.emotionalState)
+        assertTrue(draft.visiblePriceLevels.contains("Asia High 2685.10"))
+        assertTrue(draft.chartMarkers.contains("Short Position Tool @ 2684.50"))
+        assertTrue(draft.fieldEvidence["entry_price"]!!.first().contains("Shot #1"))
+        assertTrue(draft.fieldEvidence["exit_price"]!!.first().contains("Shot #2"))
+        assertEquals(FieldSource.VISUALLY_EXTRACTED, draft.fieldSources["entry_price"])
+        assertEquals(FieldSource.CALCULATED, draft.fieldSources["session"])
+        assertEquals("LONDON", draft.sessionCode)
+    }
+
+    @Test
+    fun `App Check 403, rate limit, timeout, network, API unavailable errors classify accurately and redact tokens`() {
+        val appCheckErr = ScreenshotExtractionEngine.classifyAiError(
+            errorClassName = "ServerException",
+            rawMessage = "HTTP 403 App Check token 12345678-1234-1234-1234-1234567890ab rejected",
+        )
+        assertEquals(com.example.ai.AiErrorCategory.APP_CHECK_FAILED, appCheckErr.category)
+        assertFalse(appCheckErr.technicalDetail.contains("12345678-1234"))
+        assertTrue(appCheckErr.technicalDetail.contains("[REDACTED_TOKEN]"))
+
+        val quotaErr = ScreenshotExtractionEngine.classifyAiError(
+            errorClassName = "QuotaExceededException",
+            rawMessage = "429 RESOURCE_EXHAUSTED quota exceeded",
+        )
+        assertEquals(com.example.ai.AiErrorCategory.RATE_LIMITED, quotaErr.category)
+
+        val timeoutErr = ScreenshotExtractionEngine.classifyAiError(
+            errorClassName = "TimeoutCancellationException",
+            rawMessage = "Timed out waiting for 35000 ms",
+        )
+        assertEquals(com.example.ai.AiErrorCategory.TIMEOUT, timeoutErr.category)
+
+        val netErr = ScreenshotExtractionEngine.classifyAiError(
+            errorClassName = "UnknownHostException",
+            rawMessage = "Unable to resolve host firebasevertexai.googleapis.com",
+        )
+        assertEquals(com.example.ai.AiErrorCategory.NETWORK_ERROR, netErr.category)
+
+        val unavailableErr = ScreenshotExtractionEngine.classifyAiError(
+            errorClassName = "ServerException",
+            rawMessage = "HTTP 503 Service unavailable due to high demand",
+        )
+        assertEquals(com.example.ai.AiErrorCategory.API_UNAVAILABLE, unavailableErr.category)
+
+        val imgErr = ScreenshotExtractionEngine.classifyAiError(
+            errorClassName = "IllegalArgumentException",
+            rawMessage = "Screenshot image file is too large (22 MB)",
+        )
+        assertEquals(com.example.ai.AiErrorCategory.INVALID_IMAGE, imgErr.category)
+        assertFalse(imgErr.canRetry)
+
+        // AppCheckStatusHolder initializes safely without crashing in offline JVM environment
+        assertNotNull(com.example.ai.AppCheckStatusHolder.diagnostics)
     }
 }
+

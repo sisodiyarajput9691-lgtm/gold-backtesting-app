@@ -141,6 +141,7 @@ private fun GoldEdgeShell() {
     val selectedTradeId by vm.selectedTradeId.collectAsStateWithLifecycle()
     val analyzerDraft by vm.analyzerDraft.collectAsStateWithLifecycle()
     val isAnalyzing by vm.isAnalyzingScreenshots.collectAsStateWithLifecycle()
+    val analysisPhase by vm.analysisPhase.collectAsStateWithLifecycle()
     val storageStats by vm.storageStats.collectAsStateWithLifecycle()
     val isSaving by vm.isSaving.collectAsStateWithLifecycle()
     val snackbarMsg by vm.snackbarMessage.collectAsStateWithLifecycle()
@@ -203,18 +204,33 @@ private fun GoldEdgeShell() {
                     GoldEdgeDestination.SCREENSHOT_ANALYZER -> ScreenshotAnalyzerScreen(
                         bundle = bundle,
                         isAnalyzing = isAnalyzing,
+                        analysisPhase = analysisPhase,
                         onAnalyzeScreenshots = { urisWithStages, targetId ->
                             vm.importScreenshotUrisForDraft(urisWithStages, targetId) {
                                 currentDest = GoldEdgeDestination.SCREENSHOT_REVIEW
                             }
                         },
+                        onRetryAnalysis = {
+                            vm.retryLastScreenshotAnalysis {
+                                currentDest = GoldEdgeDestination.SCREENSHOT_REVIEW
+                            }
+                        },
+                        onContinueManually = {
+                            vm.continueManuallyWithCurrentScreenshots {
+                                currentDest = GoldEdgeDestination.SCREENSHOT_REVIEW
+                            }
+                        },
+                        onResetPhase = vm::resetAnalysisPhase,
                         onAttachOnlyToExisting = { tradeId, uris, stage ->
                             vm.attachScreenshotsToExistingTrade(tradeId, uris, stage) {
                                 vm.selectTradeForDetails(tradeId)
                                 currentDest = GoldEdgeDestination.TRADE_DETAILS
                             }
                         },
-                        onCancel = { navigateTo(GoldEdgeDestination.DASHBOARD) },
+                        onCancel = {
+                            vm.resetAnalysisPhase()
+                            navigateTo(GoldEdgeDestination.DASHBOARD)
+                        },
                     )
 
                     GoldEdgeDestination.SCREENSHOT_REVIEW -> ScreenshotReviewScreen(

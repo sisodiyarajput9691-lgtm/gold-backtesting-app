@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.ai.AppCheckStatusHolder
 import com.example.analytics.IstTimeEngine
 import com.example.data.local.ScreenshotStorageManager
 import com.example.model.BreakevenMode
@@ -335,13 +336,20 @@ fun SettingsScreen(
                     Spacer(Modifier.width(8.dp))
                     Text("AI Screenshot Analyzer", style = MaterialTheme.typography.titleMedium, color = tradingColors.gold)
                 }
-                StatusPill("LOCAL ASSISTED", tradingColors.gold, tradingColors.goldContainer)
+                StatusPill("GEMINI VISION", tradingColors.profit, tradingColors.profitContainer)
             }
+            val diag = remember { AppCheckStatusHolder.diagnostics }
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Live Gemini Vision extraction requires authorizing Firebase AI Logic (no API key embedded in APK, no login or Firestore needed). Until authorized, analyzer runs locally without fabricating any chart numbers.",
+                text = "Live Gemini Vision active via Firebase AI Logic (Primary: gemini-4-hydrogen · Failover: gemini-3.5-flash-lite). No API key embedded in APK; no Google Sign-In or Firestore required.",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = tradingColors.profit,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "App Check: ${diag.providerInstalled}" + (diag.lastError?.let { " · Diagnostic: $it" } ?: " · Ready"),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (diag.lastError != null) tradingColors.loss else MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(10.dp))
             Row(
@@ -415,9 +423,9 @@ fun SettingsScreen(
                 Text("Application Information", style = MaterialTheme.typography.titleMedium)
             }
             Spacer(Modifier.height(6.dp))
-            Text("GOLD EDGE · Version 2.1 (XAUUSD Backtesting Journal)", style = MaterialTheme.typography.bodySmall)
+            Text("GOLD EDGE · Version 3.0 (AI XAUUSD Backtesting Journal)", style = MaterialTheme.typography.bodySmall)
             Text("Package: com.aistudio.goldedge.vxkrmn", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("Timezone: Asia/Kolkata (IST) · 12-hour AM/PM · Offline-First Room v2", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Timezone: Asia/Kolkata (IST) · 12-hour AM/PM · Room v2 + Gemini Vision", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.height(24.dp))
     }

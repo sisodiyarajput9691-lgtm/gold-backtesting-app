@@ -127,7 +127,7 @@ fun ScreenshotReviewScreen(
     var isEditFocused by remember { mutableStateOf(true) }
     var tradeCode by remember { mutableStateOf(nextTradeCode) }
     var instrument by remember { mutableStateOf(draft.symbol ?: settings.defaultInstrument.ifBlank { "XAUUSD" }) }
-    var strategyName by remember { mutableStateOf(defaultStrategy) }
+    var strategyName by remember { mutableStateOf(draft.strategyName ?: defaultStrategy) }
     var setupName by remember { mutableStateOf("") }
     var timeframe by remember { mutableStateOf(draft.timeframe ?: "M15") }
     var direction by remember { mutableStateOf(draft.direction ?: TradeDirection.BUY) }
@@ -151,18 +151,19 @@ fun ScreenshotReviewScreen(
     var takeProfitText by remember { mutableStateOf(draft.takeProfit?.toString() ?: "") }
     var positionSizeText by remember { mutableStateOf((draft.positionSize ?: 1.0).toString()) }
     var riskAmountText by remember {
-        val defaultRisk = (settings.initialBalance * (settings.defaultRiskPercent / 100.0)).coerceAtLeast(1.0)
+        val effRiskPct = draft.riskPercent ?: settings.defaultRiskPercent
+        val defaultRisk = (settings.initialBalance * (effRiskPct / 100.0)).coerceAtLeast(1.0)
         mutableStateOf(String.format(Locale.US, "%.2f", defaultRisk))
     }
     var actualPnlText by remember { mutableStateOf(draft.profitLoss?.toString() ?: "") }
     var sessionCode by remember { mutableStateOf(draft.sessionCode ?: SessionKey.LONDON.code) }
-    var tradeQuality by remember { mutableStateOf("A") }
-    var emotionalState by remember { mutableStateOf("Calm") }
-    var mistakes by remember { mutableStateOf("") }
+    var tradeQuality by remember { mutableStateOf(draft.setupQuality ?: "A") }
+    var emotionalState by remember { mutableStateOf(draft.emotionalState ?: "Calm") }
+    var mistakes by remember { mutableStateOf(draft.mistakes ?: "") }
     var entryReason by remember { mutableStateOf("") }
     var exitReason by remember { mutableStateOf("") }
-    var notes by remember { mutableStateOf("") }
-    var tagsText by remember { mutableStateOf("screenshot-review") }
+    var notes by remember { mutableStateOf(draft.notes ?: "") }
+    var tagsText by remember { mutableStateOf("gemini-vision") }
     var ruleFollowed by remember { mutableStateOf(true) }
 
     var validationError by remember { mutableStateOf<String?>(null) }
@@ -252,14 +253,54 @@ fun ScreenshotReviewScreen(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            StatusPill("Extracted: $extractedCount", tradingColors.profit, tradingColors.profitContainer)
-            StatusPill("Calculated: $calculatedCount", tradingColors.info, tradingColors.info.copy(alpha = 0.16f))
-            StatusPill("Missing: $missingCount", tradingColors.breakeven, tradingColors.goldContainer)
+            StatusPill("EXTRACTED: $extractedCount", tradingColors.profit, tradingColors.profitContainer)
+            StatusPill("CALCULATED: $calculatedCount", tradingColors.info, tradingColors.info.copy(alpha = 0.16f))
+            StatusPill("MISSING: $missingCount", tradingColors.breakeven, tradingColors.goldContainer)
             if (draft.uncertainFields.isNotEmpty()) {
-                StatusPill("Uncertain: ${draft.uncertainFields.size}", tradingColors.breakeven, tradingColors.goldContainer)
+                StatusPill("UNCERTAIN: ${draft.uncertainFields.size}", tradingColors.breakeven, tradingColors.goldContainer)
             }
             if (conflictCount > 0) {
-                StatusPill("Conflicts: $conflictCount", tradingColors.loss, tradingColors.lossContainer)
+                StatusPill("CONFLICT: $conflictCount", tradingColors.loss, tradingColors.lossContainer)
+            }
+        }
+
+        // Per-Field Screenshot Supporting Evidence & Chart Levels Card
+        if (draft.fieldEvidence.isNotEmpty() || draft.visiblePriceLevels.isNotEmpty() || draft.chartMarkers.isNotEmpty()) {
+            TerminalCard(
+                borderColor = tradingColors.info.copy(alpha = 0.45f),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Screenshot Attribution & Chart Context",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = tradingColors.info,
+                    )
+                    draft.fieldEvidence.entries.take(10).forEach { (fieldKey, evidenceList) ->
+                        val status = draft.fieldSources[fieldKey]?.label ?: "EXTRACTED"
+                        val conf = draft.fieldConfidences[fieldKey]?.label
+                        val confSuffix = if (conf != null && conf != "UNKNOWN") " · $conf" else ""
+                        Text(
+                            text = "• ${fieldKey.replace("_", " ").uppercase(Locale.US)} [$status$confSuffix]: ${evidenceList.joinToString(" | ")}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    if (draft.visiblePriceLevels.isNotEmpty()) {
+                        Text(
+                            text = "Visible Levels: ${draft.visiblePriceLevels.joinToString(" · ")}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tradingColors.gold,
+                        )
+                    }
+                    if (draft.chartMarkers.isNotEmpty()) {
+                        Text(
+                            text = "Chart Markers: ${draft.chartMarkers.joinToString(" · ")}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         }
 
@@ -782,7 +823,7 @@ fun ScreenshotReviewScreen(
                     .height(50.dp)
                     .testTag("review_cancel_button"),
             ) {
-                Text("Cancel")
+                Text("Reject")
             }
             Button(
                 enabled = !isSaving,
@@ -853,7 +894,7 @@ fun ScreenshotReviewScreen(
                         takeProfit = parsedTp,
                         initialPositionSize = initVol,
                         riskAmount = parsedRisk,
-                        riskPercent = settings.defaultRiskPercent,
+                        riskPercent = draft.riskPercent ?: settings.defaultRiskPercent,
                         rewardAmount = if (derivedPlannedRR > 0.0) parsedRisk * derivedPlannedRR else 0.0,
                         actualPnl = effectivePnl,
                         rMultiple = effectiveR,
