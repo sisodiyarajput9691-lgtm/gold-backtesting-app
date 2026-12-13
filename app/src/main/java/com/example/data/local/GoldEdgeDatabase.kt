@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
+import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
@@ -11,14 +12,21 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.model.BreakevenMode
+import com.example.model.ScreenshotStage
 import com.example.model.SessionKey
 import com.example.model.Strategy
 import com.example.model.TimeBucketMode
 import com.example.model.Trade
 import com.example.model.TradeDirection
+import com.example.model.TradeExit
+import com.example.model.TradeLifecycleStatus
+import com.example.model.TradeScreenshot
 import com.example.model.TradeStatus
 import com.example.model.UserSettings
 import com.example.model.WinRateDenominatorMode
@@ -55,8 +63,10 @@ data class TradeEntity(
     val strategyId: String,
     val strategyName: String,
     val setupName: String,
+    val timeframe: String = "M15",
     val direction: String,
     val status: String,
+    val lifecycleStatus: String = TradeLifecycleStatus.CLOSED.name,
     val entryEpochMillis: Long,
     val exitEpochMillis: Long,
     val entryDateIst: String,
@@ -69,6 +79,7 @@ data class TradeEntity(
     val exitPrice: Double,
     val stopLoss: Double?,
     val takeProfit: Double?,
+    val initialPositionSize: Double = 1.0,
     val mfe: Double?,
     val mae: Double?,
     val riskAmount: Double,
@@ -82,21 +93,29 @@ data class TradeEntity(
     val entryReason: String,
     val exitReason: String,
     val notes: String,
+    val mistakes: String = "",
+    val tradeQuality: String = "A",
+    val emotionalState: String = "Calm",
     val ruleFollowed: Boolean,
     val screenshotUri: String?,
     val tags: List<String>,
     val createdAtMillis: Long,
     val updatedAtMillis: Long,
 ) {
-    fun toDomain(): Trade = Trade(
+    fun toDomain(
+        exits: List<TradeExit> = emptyList(),
+        screenshots: List<TradeScreenshot> = emptyList(),
+    ): Trade = Trade(
         id = id,
         tradeCode = tradeCode,
         instrument = instrument,
         strategyId = strategyId,
         strategyName = strategyName,
         setupName = setupName,
+        timeframe = timeframe,
         direction = direction,
         status = status,
+        lifecycleStatus = lifecycleStatus,
         entryEpochMillis = entryEpochMillis,
         exitEpochMillis = exitEpochMillis,
         entryDateIst = entryDateIst,
@@ -109,6 +128,7 @@ data class TradeEntity(
         exitPrice = exitPrice,
         stopLoss = stopLoss,
         takeProfit = takeProfit,
+        initialPositionSize = initialPositionSize,
         mfe = mfe,
         mae = mae,
         riskAmount = riskAmount,
@@ -122,9 +142,14 @@ data class TradeEntity(
         entryReason = entryReason,
         exitReason = exitReason,
         notes = notes,
+        mistakes = mistakes,
+        tradeQuality = tradeQuality,
+        emotionalState = emotionalState,
         ruleFollowed = ruleFollowed,
-        screenshotUri = screenshotUri,
+        screenshotUri = screenshotUri ?: screenshots.firstOrNull()?.localPath,
         tags = tags,
+        exits = exits.sortedBy { it.sequenceOrder },
+        screenshots = screenshots.sortedBy { it.createdAtMillis },
         createdAtMillis = createdAtMillis,
         updatedAtMillis = updatedAtMillis,
     )
@@ -138,15 +163,19 @@ data class TradeEntity(
         ): TradeEntity {
             val safeEntry = trade.entryEpochMillis.coerceAtLeast(0L)
             val safeExit = trade.exitEpochMillis.coerceAtLeast(safeEntry)
+            val primaryShot = trade.screenshotUri?.trim()?.take(1000)?.takeIf { it.isNotBlank() }
+                ?: trade.screenshots.firstOrNull()?.localPath?.takeIf { it.isNotBlank() }
             return TradeEntity(
                 id = resolvedId,
                 tradeCode = trade.tradeCode.trim().take(40).ifBlank { "GE-0001" },
                 instrument = trade.instrument.trim().take(20).ifBlank { "XAUUSD" },
                 strategyId = trade.strategyId.trim().take(128),
-                strategyName = trade.strategyName.trim().take(80).ifBlank { "Default Gold Strategy" },
+                strategyName = trade.strategyName.trim().take(80).ifBlank { "Trader Casa" },
                 setupName = trade.setupName.trim().take(100),
+                timeframe = trade.timeframe.trim().take(20).ifBlank { "M15" },
                 direction = TradeDirection.fromString(trade.direction).name,
                 status = TradeStatus.fromString(trade.status).name,
+                lifecycleStatus = TradeLifecycleStatus.fromString(trade.lifecycleStatus).name,
                 entryEpochMillis = safeEntry,
                 exitEpochMillis = safeExit,
                 entryDateIst = trade.entryDateIst,
@@ -159,6 +188,7 @@ data class TradeEntity(
                 exitPrice = trade.exitPrice.coerceAtLeast(0.0),
                 stopLoss = trade.stopLoss?.coerceAtLeast(0.0),
                 takeProfit = trade.takeProfit?.coerceAtLeast(0.0),
+                initialPositionSize = trade.initialPositionSize.coerceAtLeast(0.0001),
                 mfe = trade.mfe,
                 mae = trade.mae,
                 riskAmount = trade.riskAmount.coerceAtLeast(0.0),
@@ -172,13 +202,147 @@ data class TradeEntity(
                 entryReason = trade.entryReason.trim().take(500),
                 exitReason = trade.exitReason.trim().take(500),
                 notes = trade.notes.trim().take(2000),
+                mistakes = trade.mistakes.trim().take(1000),
+                tradeQuality = trade.tradeQuality.trim().take(16).ifBlank { "A" },
+                emotionalState = trade.emotionalState.trim().take(40).ifBlank { "Calm" },
                 ruleFollowed = trade.ruleFollowed,
-                screenshotUri = trade.screenshotUri?.trim()?.take(1000)?.takeIf { it.isNotBlank() },
+                screenshotUri = primaryShot,
                 tags = trade.tags.map { it.trim() }.filter { it.isNotBlank() }.take(15),
                 createdAtMillis = createdAt,
                 updatedAtMillis = updatedAt,
             )
         }
+    }
+}
+
+@Entity(
+    tableName = "trade_exits",
+    foreignKeys = [
+        ForeignKey(
+            entity = TradeEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["tradeId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [
+        Index(value = ["tradeId"]),
+    ],
+)
+data class TradeExitEntity(
+    @PrimaryKey val id: String,
+    val tradeId: String,
+    val sequenceOrder: Int,
+    val closedVolume: Double,
+    val closedFraction: Double,
+    val exitPrice: Double,
+    val exitEpochMillis: Long,
+    val exitDateIst: String,
+    val exitTimeIst: String,
+    val individualExitR: Double,
+    val weightedRContribution: Double,
+    val realizedPnl: Double,
+    val exitReason: String,
+    val auditNote: String,
+    val createdAtMillis: Long,
+) {
+    fun toDomain(): TradeExit = TradeExit(
+        id = id,
+        tradeId = tradeId,
+        sequenceOrder = sequenceOrder,
+        closedVolume = closedVolume,
+        closedFraction = closedFraction,
+        exitPrice = exitPrice,
+        exitEpochMillis = exitEpochMillis,
+        exitDateIst = exitDateIst,
+        exitTimeIst = exitTimeIst,
+        individualExitR = individualExitR,
+        weightedRContribution = weightedRContribution,
+        realizedPnl = realizedPnl,
+        exitReason = exitReason,
+        auditNote = auditNote,
+        createdAtMillis = createdAtMillis,
+    )
+
+    companion object {
+        fun fromDomain(exit: TradeExit, resolvedId: String, tradeId: String, now: Long): TradeExitEntity =
+            TradeExitEntity(
+                id = resolvedId,
+                tradeId = tradeId,
+                sequenceOrder = exit.sequenceOrder.coerceAtLeast(1),
+                closedVolume = exit.closedVolume.coerceAtLeast(0.0),
+                closedFraction = exit.closedFraction.coerceIn(0.0, 1.0),
+                exitPrice = exit.exitPrice.coerceAtLeast(0.0),
+                exitEpochMillis = exit.exitEpochMillis.coerceAtLeast(0L),
+                exitDateIst = exit.exitDateIst,
+                exitTimeIst = exit.exitTimeIst,
+                individualExitR = exit.individualExitR,
+                weightedRContribution = exit.weightedRContribution,
+                realizedPnl = exit.realizedPnl,
+                exitReason = exit.exitReason.trim().take(200),
+                auditNote = exit.auditNote.trim().take(500),
+                createdAtMillis = exit.createdAtMillis.takeIf { it > 0L } ?: now,
+            )
+    }
+}
+
+@Entity(
+    tableName = "trade_screenshots",
+    foreignKeys = [
+        ForeignKey(
+            entity = TradeEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["tradeId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [
+        Index(value = ["tradeId"]),
+        Index(value = ["sha256Hash"]),
+    ],
+)
+data class TradeScreenshotEntity(
+    @PrimaryKey val id: String,
+    val tradeId: String,
+    val localPath: String,
+    val stage: String,
+    val sha256Hash: String,
+    val mimeType: String,
+    val widthPx: Int,
+    val heightPx: Int,
+    val fileSizeBytes: Long,
+    val caption: String,
+    val createdAtMillis: Long,
+) {
+    fun toDomain(): TradeScreenshot = TradeScreenshot(
+        id = id,
+        tradeId = tradeId,
+        localPath = localPath,
+        stage = stage,
+        sha256Hash = sha256Hash,
+        mimeType = mimeType,
+        widthPx = widthPx,
+        heightPx = heightPx,
+        fileSizeBytes = fileSizeBytes,
+        caption = caption,
+        createdAtMillis = createdAtMillis,
+    )
+
+    companion object {
+        fun fromDomain(shot: TradeScreenshot, resolvedId: String, tradeId: String, now: Long): TradeScreenshotEntity =
+            TradeScreenshotEntity(
+                id = resolvedId,
+                tradeId = tradeId,
+                localPath = shot.localPath.trim().take(1000),
+                stage = ScreenshotStage.fromString(shot.stage).name,
+                sha256Hash = shot.sha256Hash.trim().take(128),
+                mimeType = shot.mimeType.trim().take(60).ifBlank { "image/png" },
+                widthPx = shot.widthPx.coerceAtLeast(0),
+                heightPx = shot.heightPx.coerceAtLeast(0),
+                fileSizeBytes = shot.fileSizeBytes.coerceAtLeast(0L),
+                caption = shot.caption.trim().take(300),
+                createdAtMillis = shot.createdAtMillis.takeIf { it > 0L } ?: now,
+            )
     }
 }
 
@@ -188,7 +352,9 @@ data class StrategyEntity(
     val name: String,
     val description: String,
     val setupRules: String,
+    val exitRules: String = "",
     val riskParameters: String,
+    val notes: String = "",
     val defaultRiskPercent: Double,
     val defaultPlannedRR: Double,
     val createdAtMillis: Long,
@@ -199,7 +365,9 @@ data class StrategyEntity(
         name = name,
         description = description,
         setupRules = setupRules,
+        exitRules = exitRules,
         riskParameters = riskParameters,
+        notes = notes,
         defaultRiskPercent = defaultRiskPercent,
         defaultPlannedRR = defaultPlannedRR,
         createdAtMillis = createdAtMillis,
@@ -217,7 +385,9 @@ data class StrategyEntity(
             name = strategy.name.trim().take(80).ifBlank { "Untitled Strategy" },
             description = strategy.description.trim().take(1000),
             setupRules = strategy.setupRules.trim().take(2000),
+            exitRules = strategy.exitRules.trim().take(2000),
             riskParameters = strategy.riskParameters.trim().take(500),
+            notes = strategy.notes.trim().take(2000),
             defaultRiskPercent = strategy.defaultRiskPercent.coerceIn(0.0, 100.0),
             defaultPlannedRR = strategy.defaultPlannedRR.coerceIn(0.0, 100.0),
             createdAtMillis = createdAt,
@@ -247,7 +417,7 @@ data class UserSettingsEntity(
     val timeBucketMode: String = TimeBucketMode.HOURLY.name,
     val customIntervalMinutes: Long = 60L,
     val breakevenMode: String = BreakevenMode.IGNORE.name,
-    val winRateDenominatorMode: String = WinRateDenominatorMode.ALL_TRADES.name,
+    val winRateDenominatorMode: String = WinRateDenominatorMode.EXCLUDE_BREAKEVEN.name,
     val darkThemeEnabled: Boolean = true,
     val createdAtMillis: Long = 0L,
     val updatedAtMillis: Long = 0L,
@@ -332,6 +502,61 @@ interface TradeDao {
 }
 
 @Dao
+interface TradeExitDao {
+    @Query("SELECT * FROM trade_exits ORDER BY sequenceOrder ASC")
+    fun observeAllExits(): Flow<List<TradeExitEntity>>
+
+    @Query("SELECT * FROM trade_exits WHERE tradeId = :tradeId ORDER BY sequenceOrder ASC")
+    suspend fun getExitsForTrade(tradeId: String): List<TradeExitEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertExits(exits: List<TradeExitEntity>)
+
+    @Query("DELETE FROM trade_exits WHERE tradeId = :tradeId")
+    suspend fun deleteExitsForTrade(tradeId: String)
+
+    @Query("DELETE FROM trade_exits WHERE id = :exitId")
+    suspend fun deleteExitById(exitId: String)
+
+    @Transaction
+    suspend fun replaceExitsForTrade(tradeId: String, exits: List<TradeExitEntity>) {
+        deleteExitsForTrade(tradeId)
+        if (exits.isNotEmpty()) {
+            upsertExits(exits)
+        }
+    }
+}
+
+@Dao
+interface TradeScreenshotDao {
+    @Query("SELECT * FROM trade_screenshots ORDER BY createdAtMillis ASC")
+    fun observeAllScreenshots(): Flow<List<TradeScreenshotEntity>>
+
+    @Query("SELECT * FROM trade_screenshots WHERE tradeId = :tradeId ORDER BY createdAtMillis ASC")
+    suspend fun getScreenshotsForTrade(tradeId: String): List<TradeScreenshotEntity>
+
+    @Query("SELECT * FROM trade_screenshots WHERE sha256Hash = :hash LIMIT 1")
+    suspend fun findByHash(hash: String): TradeScreenshotEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertScreenshots(screenshots: List<TradeScreenshotEntity>)
+
+    @Query("DELETE FROM trade_screenshots WHERE tradeId = :tradeId")
+    suspend fun deleteScreenshotsForTrade(tradeId: String)
+
+    @Query("DELETE FROM trade_screenshots WHERE id = :screenshotId")
+    suspend fun deleteScreenshotById(screenshotId: String)
+
+    @Transaction
+    suspend fun replaceScreenshotsForTrade(tradeId: String, screenshots: List<TradeScreenshotEntity>) {
+        deleteScreenshotsForTrade(tradeId)
+        if (screenshots.isNotEmpty()) {
+            upsertScreenshots(screenshots)
+        }
+    }
+}
+
+@Dao
 interface StrategyDao {
     @Query("SELECT * FROM strategies ORDER BY name ASC")
     fun observeAllStrategies(): Flow<List<StrategyEntity>>
@@ -361,20 +586,94 @@ interface UserSettingsDao {
 @Database(
     entities = [
         TradeEntity::class,
+        TradeExitEntity::class,
+        TradeScreenshotEntity::class,
         StrategyEntity::class,
         UserSettingsEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 @TypeConverters(GoldEdgeTypeConverters::class)
 abstract class GoldEdgeDatabase : RoomDatabase() {
     abstract fun tradeDao(): TradeDao
+    abstract fun tradeExitDao(): TradeExitDao
+    abstract fun tradeScreenshotDao(): TradeScreenshotDao
     abstract fun strategyDao(): StrategyDao
     abstract fun userSettingsDao(): UserSettingsDao
 
     companion object {
         private const val DATABASE_NAME = "gold_edge_backtesting.db"
+
+        /**
+         * Safe non-destructive migration from v1 to v2.
+         * Preserves 100% of existing trades, strategies, and user settings while adding
+         * partial exit transactions, multi-screenshot attachments, and journal metadata fields.
+         */
+        val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // 1. Add v2 columns to existing trades table with safe defaults
+                db.execSQL("ALTER TABLE trades ADD COLUMN timeframe TEXT NOT NULL DEFAULT 'M15'")
+                db.execSQL("ALTER TABLE trades ADD COLUMN lifecycleStatus TEXT NOT NULL DEFAULT 'CLOSED'")
+                db.execSQL("ALTER TABLE trades ADD COLUMN initialPositionSize REAL NOT NULL DEFAULT 1.0")
+                db.execSQL("ALTER TABLE trades ADD COLUMN mistakes TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE trades ADD COLUMN tradeQuality TEXT NOT NULL DEFAULT 'A'")
+                db.execSQL("ALTER TABLE trades ADD COLUMN emotionalState TEXT NOT NULL DEFAULT 'Calm'")
+
+                // 2. Add v2 columns to existing strategies table
+                db.execSQL("ALTER TABLE strategies ADD COLUMN exitRules TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE strategies ADD COLUMN notes TEXT NOT NULL DEFAULT ''")
+
+                // 3. Create trade_exits table for multi-exit / partial exit tracking
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `trade_exits` (
+                        `id` TEXT NOT NULL,
+                        `tradeId` TEXT NOT NULL,
+                        `sequenceOrder` INTEGER NOT NULL,
+                        `closedVolume` REAL NOT NULL,
+                        `closedFraction` REAL NOT NULL,
+                        `exitPrice` REAL NOT NULL,
+                        `exitEpochMillis` INTEGER NOT NULL,
+                        `exitDateIst` TEXT NOT NULL,
+                        `exitTimeIst` TEXT NOT NULL,
+                        `individualExitR` REAL NOT NULL,
+                        `weightedRContribution` REAL NOT NULL,
+                        `realizedPnl` REAL NOT NULL,
+                        `exitReason` TEXT NOT NULL,
+                        `auditNote` TEXT NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`tradeId`) REFERENCES `trades`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_trade_exits_tradeId` ON `trade_exits` (`tradeId`)")
+
+                // 4. Create trade_screenshots table for multi-screenshot trade lifecycle attachments
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `trade_screenshots` (
+                        `id` TEXT NOT NULL,
+                        `tradeId` TEXT NOT NULL,
+                        `localPath` TEXT NOT NULL,
+                        `stage` TEXT NOT NULL,
+                        `sha256Hash` TEXT NOT NULL,
+                        `mimeType` TEXT NOT NULL,
+                        `widthPx` INTEGER NOT NULL,
+                        `heightPx` INTEGER NOT NULL,
+                        `fileSizeBytes` INTEGER NOT NULL,
+                        `caption` TEXT NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`tradeId`) REFERENCES `trades`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_trade_screenshots_tradeId` ON `trade_screenshots` (`tradeId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_trade_screenshots_sha256Hash` ON `trade_screenshots` (`sha256Hash`)")
+            }
+        }
 
         @Volatile
         private var instance: GoldEdgeDatabase? = null
@@ -385,7 +684,10 @@ abstract class GoldEdgeDatabase : RoomDatabase() {
                     context.applicationContext,
                     GoldEdgeDatabase::class.java,
                     DATABASE_NAME,
-                ).build().also { instance = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { instance = it }
             }
         }
     }

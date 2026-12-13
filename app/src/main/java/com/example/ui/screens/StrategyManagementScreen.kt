@@ -189,13 +189,23 @@ fun StrategyManagementScreen(
 
                     if (perf.setupRules.isNotBlank()) {
                         Spacer(Modifier.height(8.dp))
-                        Text("Setup Rules", style = MaterialTheme.typography.labelSmall, color = tradingColors.gold)
+                        Text("Entry / Setup Rules", style = MaterialTheme.typography.labelSmall, color = tradingColors.gold)
                         Text(perf.setupRules, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (!backingStrategy?.exitRules.isNullOrBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("Exit / Partial Rules", style = MaterialTheme.typography.labelSmall, color = tradingColors.gold)
+                        Text(backingStrategy!!.exitRules, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (perf.riskParameters.isNotBlank()) {
                         Spacer(Modifier.height(6.dp))
                         Text("Risk Parameters", style = MaterialTheme.typography.labelSmall, color = tradingColors.gold)
                         Text(perf.riskParameters, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (!backingStrategy?.notes.isNullOrBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("Strategy Notes", style = MaterialTheme.typography.labelSmall, color = tradingColors.gold)
+                        Text(backingStrategy!!.notes, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
 
                     Spacer(Modifier.height(10.dp))
@@ -265,7 +275,9 @@ private fun StrategyEditorDialog(
     var name by remember { mutableStateOf(initial?.name ?: "") }
     var desc by remember { mutableStateOf(initial?.description ?: "") }
     var rules by remember { mutableStateOf(initial?.setupRules ?: "") }
+    var exitRules by remember { mutableStateOf(initial?.exitRules ?: "") }
     var riskParams by remember { mutableStateOf(initial?.riskParameters ?: "") }
+    var stratNotes by remember { mutableStateOf(initial?.notes ?: "") }
     var defRisk by remember { mutableStateOf((initial?.defaultRiskPercent ?: 1.0).toString()) }
     var defRR by remember { mutableStateOf((initial?.defaultPlannedRR ?: 2.0).toString()) }
 
@@ -277,10 +289,26 @@ private fun StrategyEditorDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (initial == null) {
+                    OutlinedButton(
+                        onClick = {
+                            name = "Trader Casa"
+                            desc = "XAUUSD structured backtesting playbook with partial exits."
+                            rules = "1. Mark session liquidity\n2. Confirm structure shift\n3. Enter retracement with defined SL"
+                            exitRules = "Close 50% at 1:1R, trail remainder to 2R–3R or structural target."
+                            riskParams = "1.0% fixed risk per trade, max 2 trades/session."
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Quick Fill: Trader Casa Template")
+                    }
+                }
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Strategy Name *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("Description") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = rules, onValueChange = { rules = it }, label = { Text("Setup Rules Checklist") }, minLines = 3, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = riskParams, onValueChange = { riskParams = it }, label = { Text("Risk Parameters") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = rules, onValueChange = { rules = it }, label = { Text("Entry Rules Checklist") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = exitRules, onValueChange = { exitRules = it }, label = { Text("Exit & Partial Management Rules") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = riskParams, onValueChange = { riskParams = it }, label = { Text("Risk Rules") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = stratNotes, onValueChange = { stratNotes = it }, label = { Text("Notes") }, minLines = 1, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = defRisk,
@@ -311,7 +339,9 @@ private fun StrategyEditorDialog(
                                 name = name.trim(),
                                 description = desc.trim(),
                                 setupRules = rules.trim(),
+                                exitRules = exitRules.trim(),
                                 riskParameters = riskParams.trim(),
+                                notes = stratNotes.trim(),
                                 defaultRiskPercent = defRisk.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: 1.0,
                                 defaultPlannedRR = defRR.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: 2.0,
                             )

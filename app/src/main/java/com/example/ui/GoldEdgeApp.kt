@@ -25,15 +25,18 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.ImportExport
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ShowChart
@@ -82,6 +85,8 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
 import com.example.data.GoldEdgeRepository
 import com.example.data.local.GoldEdgeDatabase
+import com.example.data.local.GoldEdgePreferencesStore
+import com.example.data.local.ScreenshotStorageManager
 import com.example.ui.screens.AddTradeScreen
 import com.example.ui.screens.AnalyticsScreen
 import com.example.ui.screens.DashboardScreen
@@ -89,11 +94,14 @@ import com.example.ui.screens.DayAnalysisScreen
 import com.example.ui.screens.DrawdownAnalysisScreen
 import com.example.ui.screens.EquityCurveScreen
 import com.example.ui.screens.ImportExportScreen
+import com.example.ui.screens.ScreenshotAnalyzerScreen
+import com.example.ui.screens.ScreenshotReviewScreen
 import com.example.ui.screens.SessionAnalysisScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StrategyManagementScreen
 import com.example.ui.screens.StreakAnalysisScreen
 import com.example.ui.screens.TimeAnalysisScreen
+import com.example.ui.screens.TradeDetailsScreen
 import com.example.ui.screens.TradeHistoryScreen
 import com.example.ui.screens.TradingCalendarScreen
 import com.example.ui.theme.GoldEdgeTheme
@@ -119,13 +127,21 @@ private fun GoldEdgeShell() {
                     "APPLICATION_KEY missing from CreationExtras"
                 }
                 val database = GoldEdgeDatabase.getInstance(app)
-                GoldEdgeViewModel(GoldEdgeRepository(database))
+                GoldEdgeViewModel(
+                    repository = GoldEdgeRepository(database),
+                    screenshotStorage = ScreenshotStorageManager(app),
+                    preferencesStore = GoldEdgePreferencesStore(app),
+                )
             }
         },
     )
 
     val bundle by vm.uiBundle.collectAsStateWithLifecycle()
     val editingTrade by vm.editingTrade.collectAsStateWithLifecycle()
+    val selectedTradeId by vm.selectedTradeId.collectAsStateWithLifecycle()
+    val analyzerDraft by vm.analyzerDraft.collectAsStateWithLifecycle()
+    val isAnalyzing by vm.isAnalyzingScreenshots.collectAsStateWithLifecycle()
+    val storageStats by vm.storageStats.collectAsStateWithLifecycle()
     val isSaving by vm.isSaving.collectAsStateWithLifecycle()
     val snackbarMsg by vm.snackbarMessage.collectAsStateWithLifecycle()
 
@@ -140,12 +156,22 @@ private fun GoldEdgeShell() {
         }
     }
 
-    // System Back returns to Dashboard from any secondary screen
+    // System Back returns logically from sub-screens
     BackHandler(enabled = currentDest != GoldEdgeDestination.DASHBOARD) {
-        if (currentDest == GoldEdgeDestination.ADD_TRADE) {
-            vm.startEditingTrade(null)
+        when (currentDest) {
+            GoldEdgeDestination.SCREENSHOT_REVIEW -> {
+                currentDest = GoldEdgeDestination.SCREENSHOT_ANALYZER
+            }
+            GoldEdgeDestination.TRADE_DETAILS -> {
+                vm.selectTradeForDetails(null)
+                currentDest = GoldEdgeDestination.TRADE_HISTORY
+            }
+            GoldEdgeDestination.ADD_TRADE -> {
+                vm.startEditingTrade(null)
+                currentDest = GoldEdgeDestination.DASHBOARD
+            }
+            else -> currentDest = GoldEdgeDestination.DASHBOARD
         }
-        currentDest = GoldEdgeDestination.DASHBOARD
     }
 
     fun navigateTo(dest: GoldEdgeDestination) {
@@ -172,6 +198,57 @@ private fun GoldEdgeShell() {
                         onDirectionChange = vm::setDirectionFilter,
                         onResetFilters = vm::resetFilters,
                         onToggleDemo = vm::setDemoMode,
+                    )
+
+                    GoldEdgeDestination.SCREENSHOT_ANALYZER -> ScreenshotAnalyzerScreen(
+                        bundle = bundle,
+                        isAnalyzing = isAnalyzing,
+                        onAnalyzeScreenshots = { urisWithStages, targetId ->
+                            vm.importScreenshotUrisForDraft(urisWithStages, targetId) {
+                                currentDest = GoldEdgeDestination.SCREENSHOT_REVIEW
+                            }
+                        },
+                        onAttachOnlyToExisting = { tradeId, uris, stage ->
+                            vm.attachScreenshotsToExistingTrade(tradeId, uris, stage) {
+                                vm.selectTradeForDetails(tradeId)
+                                currentDest = GoldEdgeDestination.TRADE_DETAILS
+                            }
+                        },
+                        onCancel = { navigateTo(GoldEdgeDestination.DASHBOARD) },
+                    )
+
+                    GoldEdgeDestination.SCREENSHOT_REVIEW -> ScreenshotReviewScreen(
+                        draft = analyzerDraft,
+                        nextTradeCode = vm.generateNextTradeCode(),
+                        strategies = bundle.strategies,
+                        settings = bundle.settings,
+                        lastStrategyName = bundle.appPreferences.lastSelectedStrategyName,
+                        isSaving = isSaving,
+                        onAddMoreScreenshots = { uris -> vm.addScreenshotsToCurrentDraft(uris) },
+                        onRemoveScreenshot = vm::removeScreenshotFromDraft,
+                        onAttachToDuplicateTrade = { existingId, shots ->
+                            val target = bundle.allTrades.firstOrNull { it.id == existingId }
+                            if (target != null) {
+                                val merged = target.copy(
+                                    screenshots = (target.screenshots + shots).distinctBy { it.sha256Hash.ifBlank { it.localPath } },
+                                    screenshotUri = target.screenshotUri ?: shots.firstOrNull()?.localPath,
+                                )
+                                vm.saveTrade(merged, isEdit = true) { savedId ->
+                                    vm.selectTradeForDetails(savedId)
+                                    currentDest = GoldEdgeDestination.TRADE_DETAILS
+                                }
+                            }
+                        },
+                        onConfirmSaveTrade = { trade ->
+                            vm.saveTrade(trade, isEdit = false) { savedId ->
+                                vm.selectTradeForDetails(savedId)
+                                currentDest = GoldEdgeDestination.TRADE_DETAILS
+                            }
+                        },
+                        onCancel = {
+                            vm.clearAnalyzerDraft()
+                            navigateTo(GoldEdgeDestination.SCREENSHOT_ANALYZER)
+                        },
                     )
 
                     GoldEdgeDestination.ADD_TRADE -> AddTradeScreen(
@@ -201,13 +278,44 @@ private fun GoldEdgeShell() {
                         onDirectionChange = vm::setDirectionFilter,
                         onSessionChange = vm::setSessionFilter,
                         onStatusChange = vm::setStatusFilter,
+                        onSortChange = vm::setSortOption,
                         onResetFilters = vm::resetFilters,
+                        onOpenTradeDetails = { trade ->
+                            vm.selectTradeForDetails(trade.id)
+                            currentDest = GoldEdgeDestination.TRADE_DETAILS
+                        },
                         onEditTrade = { trade ->
                             vm.startEditingTrade(trade)
                             currentDest = GoldEdgeDestination.ADD_TRADE
                         },
-                        onDeleteTrade = vm::deleteTrade,
+                        onDeleteTrade = { vm.deleteTrade(it) },
                         onAddTrade = { navigateTo(GoldEdgeDestination.ADD_TRADE) },
+                    )
+
+                    GoldEdgeDestination.TRADE_DETAILS -> TradeDetailsScreen(
+                        trade = bundle.allTrades.firstOrNull { it.id == selectedTradeId },
+                        settings = bundle.settings,
+                        isDemoMode = bundle.demoModeActive,
+                        onBack = {
+                            vm.selectTradeForDetails(null)
+                            currentDest = GoldEdgeDestination.TRADE_HISTORY
+                        },
+                        onEditTrade = { trade ->
+                            vm.startEditingTrade(trade)
+                            currentDest = GoldEdgeDestination.ADD_TRADE
+                        },
+                        onDeleteTrade = { trade ->
+                            vm.deleteTrade(trade) {
+                                currentDest = GoldEdgeDestination.TRADE_HISTORY
+                            }
+                        },
+                        onSavePartialExits = { trade, inputs ->
+                            vm.savePartialExits(trade, inputs)
+                        },
+                        onAttachScreenshots = { tradeId, uris, stage ->
+                            vm.attachScreenshotsToExistingTrade(tradeId, uris, stage)
+                        },
+                        onDeleteScreenshot = vm::deleteScreenshotAttachment,
                     )
 
                     GoldEdgeDestination.ANALYTICS -> AnalyticsScreen(
@@ -248,8 +356,8 @@ private fun GoldEdgeShell() {
                     GoldEdgeDestination.TRADING_CALENDAR -> TradingCalendarScreen(
                         bundle = bundle,
                         onEditTrade = { trade ->
-                            vm.startEditingTrade(trade)
-                            currentDest = GoldEdgeDestination.ADD_TRADE
+                            vm.selectTradeForDetails(trade.id)
+                            currentDest = GoldEdgeDestination.TRADE_DETAILS
                         },
                         onAddTrade = { navigateTo(GoldEdgeDestination.ADD_TRADE) },
                     )
@@ -282,8 +390,12 @@ private fun GoldEdgeShell() {
 
                     GoldEdgeDestination.SETTINGS -> SettingsScreen(
                         bundle = bundle,
+                        storageStats = storageStats,
                         onSaveSettings = { vm.saveSettings(it) },
                         onToggleDemoMode = vm::setDemoMode,
+                        onToggleAiStrictMode = vm::updateAiStrictNoGuessing,
+                        onToggleAiDuplicateCheck = vm::updateAiAutoDuplicateCheck,
+                        onCleanupOrphanScreenshots = vm::cleanupOrphanScreenshots,
                         onOpenBackupRestore = { navigateTo(GoldEdgeDestination.IMPORT_EXPORT) },
                     )
                 }
@@ -372,6 +484,12 @@ private fun GoldEdgeShell() {
                                 },
                                 actions = {
                                     IconButton(
+                                        onClick = { navigateTo(GoldEdgeDestination.SCREENSHOT_ANALYZER) },
+                                        modifier = Modifier.testTag("top_screenshot_analyzer_button"),
+                                    ) {
+                                        Icon(Icons.Filled.AutoAwesome, contentDescription = "Screenshot Analyzer", tint = tradingColors.gold)
+                                    }
+                                    IconButton(
                                         onClick = { navigateTo(GoldEdgeDestination.SETTINGS) },
                                         modifier = Modifier.testTag("top_settings_button"),
                                     ) {
@@ -390,10 +508,10 @@ private fun GoldEdgeShell() {
                             ) {
                                 val quickTabs = listOf(
                                     GoldEdgeDestination.DASHBOARD,
-                                    GoldEdgeDestination.TIME_ANALYSIS,
+                                    GoldEdgeDestination.SCREENSHOT_ANALYZER,
                                     GoldEdgeDestination.ADD_TRADE,
                                     GoldEdgeDestination.TRADE_HISTORY,
-                                    GoldEdgeDestination.EQUITY_CURVE,
+                                    GoldEdgeDestination.ANALYTICS,
                                 )
                                 quickTabs.forEach { tab ->
                                     val selected = currentDest == tab
@@ -470,6 +588,7 @@ private fun NavigationSidebarContent(
         val groups = listOf(
             "JOURNAL CORE" to listOf(
                 GoldEdgeDestination.DASHBOARD,
+                GoldEdgeDestination.SCREENSHOT_ANALYZER,
                 GoldEdgeDestination.ADD_TRADE,
                 GoldEdgeDestination.TRADE_HISTORY,
                 GoldEdgeDestination.ANALYTICS,
@@ -522,8 +641,11 @@ private fun NavigationSidebarContent(
 
 private fun destinationIcon(dest: GoldEdgeDestination): ImageVector = when (dest) {
     GoldEdgeDestination.DASHBOARD -> Icons.Filled.Dashboard
+    GoldEdgeDestination.SCREENSHOT_ANALYZER -> Icons.Filled.AutoAwesome
+    GoldEdgeDestination.SCREENSHOT_REVIEW -> Icons.Filled.FactCheck
     GoldEdgeDestination.ADD_TRADE -> Icons.Filled.AddCircle
     GoldEdgeDestination.TRADE_HISTORY -> Icons.Filled.History
+    GoldEdgeDestination.TRADE_DETAILS -> Icons.Filled.ReceiptLong
     GoldEdgeDestination.ANALYTICS -> Icons.Filled.Analytics
     GoldEdgeDestination.TIME_ANALYSIS -> Icons.Filled.Schedule
     GoldEdgeDestination.DAY_ANALYSIS -> Icons.Filled.DateRange

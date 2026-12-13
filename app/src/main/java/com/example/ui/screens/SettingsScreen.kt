@@ -15,7 +15,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.Button
@@ -39,12 +42,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.analytics.IstTimeEngine
+import com.example.data.local.ScreenshotStorageManager
 import com.example.model.BreakevenMode
 import com.example.model.TimeBucketMode
 import com.example.model.UserSettings
 import com.example.model.WinRateDenominatorMode
 import com.example.ui.components.IstTimePickerDialog
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
 import com.example.ui.theme.LocalTradingColors
 import com.example.viewmodel.GoldEdgeUiBundle
@@ -52,8 +57,12 @@ import com.example.viewmodel.GoldEdgeUiBundle
 @Composable
 fun SettingsScreen(
     bundle: GoldEdgeUiBundle,
+    storageStats: ScreenshotStorageManager.StorageStats,
     onSaveSettings: (UserSettings) -> Unit,
     onToggleDemoMode: (Boolean) -> Unit,
+    onToggleAiStrictMode: (Boolean) -> Unit,
+    onToggleAiDuplicateCheck: (Boolean) -> Unit,
+    onCleanupOrphanScreenshots: () -> Unit,
     onOpenBackupRestore: () -> Unit,
 ) {
     val tradingColors = LocalTradingColors.current
@@ -314,24 +323,101 @@ fun SettingsScreen(
             Text("Save Settings")
         }
 
-        // Local Storage Status
+        // AI Screenshot Analyzer Configuration
         TerminalCard(modifier = Modifier.fillMaxWidth()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Filled.Storage,
-                    contentDescription = null,
-                    tint = tradingColors.gold,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text("On-Device Room Database", style = MaterialTheme.typography.titleMedium)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = tradingColors.gold, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("AI Screenshot Analyzer", style = MaterialTheme.typography.titleMedium, color = tradingColors.gold)
+                }
+                StatusPill("LOCAL ASSISTED", tradingColors.gold, tradingColors.goldContainer)
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "All trades, strategies, and preferences are saved privately on this device with Room SQLite. No account or login is required. Use Import / Export anytime to create CSV, Excel, or JSON backups.",
+                text = "Live Gemini Vision extraction requires authorizing Firebase AI Logic (no API key embedded in APK, no login or Firestore needed). Until authorized, analyzer runs locally without fabricating any chart numbers.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Strict No-Guessing Mode", style = MaterialTheme.typography.titleSmall)
+                    Text("Always mark unreadable fields as UNKNOWN instead of estimating", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(
+                    checked = bundle.appPreferences.aiStrictNoGuessingMode,
+                    onCheckedChange = onToggleAiStrictMode,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Automatic Duplicate Detection", style = MaterialTheme.typography.titleSmall)
+                    Text("Match SHA-256 screenshot hashes and entry fingerprints before saving", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(
+                    checked = bundle.appPreferences.aiAutoDuplicateCheck,
+                    onCheckedChange = onToggleAiDuplicateCheck,
+                )
+            }
+        }
+
+        // Screenshot Storage Management
+        TerminalCard(modifier = Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Storage, contentDescription = null, tint = tradingColors.gold, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Screenshot Storage & Local Room DB", style = MaterialTheme.typography.titleMedium)
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "Private screenshots stored: ${storageStats.fileCount} file(s) · ${ScreenshotStorageManager.formatBytes(storageStats.totalBytes)}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = tradingColors.gold,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "All trades, partial exits, strategies, and screenshots are stored privately on-device using Room SQLite v2 + DataStore. No login or cloud database is required.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = onCleanupOrphanScreenshots,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("cleanup_orphan_screenshots_button"),
+            ) {
+                Icon(Icons.Filled.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Clean Up Unreferenced Screenshot Files")
+            }
+        }
+
+        // Application Information
+        TerminalCard(modifier = Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Info, contentDescription = null, tint = tradingColors.gold, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Application Information", style = MaterialTheme.typography.titleMedium)
+            }
+            Spacer(Modifier.height(6.dp))
+            Text("GOLD EDGE · Version 2.1 (XAUUSD Backtesting Journal)", style = MaterialTheme.typography.bodySmall)
+            Text("Package: com.aistudio.goldedge.vxkrmn", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Timezone: Asia/Kolkata (IST) · 12-hour AM/PM · Offline-First Room v2", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.height(24.dp))
     }

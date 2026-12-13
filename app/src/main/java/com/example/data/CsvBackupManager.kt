@@ -1,10 +1,14 @@
 package com.example.data
 
 import com.example.analytics.IstTimeEngine
+import com.example.model.ScreenshotStage
 import com.example.model.SessionKey
 import com.example.model.Strategy
 import com.example.model.Trade
 import com.example.model.TradeDirection
+import com.example.model.TradeExit
+import com.example.model.TradeLifecycleStatus
+import com.example.model.TradeScreenshot
 import com.example.model.TradeStatus
 import com.example.model.UserSettings
 import java.util.Locale
@@ -403,7 +407,9 @@ object CsvBackupManager {
                 "name" to s.name,
                 "description" to s.description,
                 "setupRules" to s.setupRules,
+                "exitRules" to s.exitRules,
                 "riskParameters" to s.riskParameters,
+                "notes" to s.notes,
                 "defaultRiskPercent" to s.defaultRiskPercent,
                 "defaultPlannedRR" to s.defaultPlannedRR,
             )
@@ -415,8 +421,10 @@ object CsvBackupManager {
                 "instrument" to t.instrument,
                 "strategyName" to t.strategyName,
                 "setupName" to t.setupName,
+                "timeframe" to t.timeframe,
                 "direction" to t.direction,
                 "status" to t.status,
+                "lifecycleStatus" to t.lifecycleStatus,
                 "entryEpochMillis" to t.entryEpochMillis,
                 "exitEpochMillis" to t.exitEpochMillis,
                 "entryDateIst" to t.entryDateIst,
@@ -429,6 +437,7 @@ object CsvBackupManager {
                 "exitPrice" to t.exitPrice,
                 "stopLoss" to t.stopLoss,
                 "takeProfit" to t.takeProfit,
+                "initialPositionSize" to t.initialPositionSize,
                 "mfe" to t.mfe,
                 "mae" to t.mae,
                 "riskAmount" to t.riskAmount,
@@ -442,14 +451,45 @@ object CsvBackupManager {
                 "entryReason" to t.entryReason,
                 "exitReason" to t.exitReason,
                 "notes" to t.notes,
+                "mistakes" to t.mistakes,
+                "tradeQuality" to t.tradeQuality,
+                "emotionalState" to t.emotionalState,
                 "ruleFollowed" to t.ruleFollowed,
                 "tags" to t.tags,
+                "exits" to t.exits.map { ex ->
+                    linkedMapOf<String, Any?>(
+                        "sequenceOrder" to ex.sequenceOrder,
+                        "closedVolume" to ex.closedVolume,
+                        "closedFraction" to ex.closedFraction,
+                        "exitPrice" to ex.exitPrice,
+                        "exitEpochMillis" to ex.exitEpochMillis,
+                        "exitDateIst" to ex.exitDateIst,
+                        "exitTimeIst" to ex.exitTimeIst,
+                        "individualExitR" to ex.individualExitR,
+                        "weightedRContribution" to ex.weightedRContribution,
+                        "realizedPnl" to ex.realizedPnl,
+                        "exitReason" to ex.exitReason,
+                        "auditNote" to ex.auditNote,
+                    )
+                },
+                "screenshots" to t.screenshots.map { s ->
+                    linkedMapOf<String, Any?>(
+                        "localPath" to s.localPath,
+                        "stage" to s.stage,
+                        "sha256Hash" to s.sha256Hash,
+                        "mimeType" to s.mimeType,
+                        "widthPx" to s.widthPx,
+                        "heightPx" to s.heightPx,
+                        "fileSizeBytes" to s.fileSizeBytes,
+                        "caption" to s.caption,
+                    )
+                },
             ).filterValues { it != null }
         }
 
         val root = linkedMapOf<String, Any?>(
             "app" to "Gold Edge",
-            "schemaVersion" to 1,
+            "schemaVersion" to 2,
             "timezone" to IstTimeEngine.IST_ZONE_ID,
             "exportedAtEpochMillis" to IstTimeEngine.nowEpochMillis(),
             "settings" to settingsObj,
@@ -521,7 +561,9 @@ object CsvBackupManager {
                         name = obj.str("name", "Restored Strategy"),
                         description = obj.str("description", ""),
                         setupRules = obj.str("setupRules", ""),
+                        exitRules = obj.str("exitRules", ""),
                         riskParameters = obj.str("riskParameters", ""),
+                        notes = obj.str("notes", ""),
                         defaultRiskPercent = obj.dbl("defaultRiskPercent", 1.0),
                         defaultPlannedRR = obj.dbl("defaultPlannedRR", 2.0),
                     )
@@ -543,13 +585,51 @@ object CsvBackupManager {
                 val entryComp = IstTimeEngine.fromEpochMillis(entryMs)
                 val exitComp = IstTimeEngine.fromEpochMillis(exitMs)
 
+                val parsedExits = (obj["exits"] as? List<*>)?.mapIndexedNotNull { eIdx, rawExit ->
+                    @Suppress("UNCHECKED_CAST")
+                    val ex = rawExit as? Map<String, Any?> ?: return@mapIndexedNotNull null
+                    TradeExit(
+                        sequenceOrder = ex.lng("sequenceOrder", (eIdx + 1).toLong()).toInt(),
+                        closedVolume = ex.dbl("closedVolume", 0.0),
+                        closedFraction = ex.dbl("closedFraction", 0.0),
+                        exitPrice = ex.dbl("exitPrice", 0.0),
+                        exitEpochMillis = ex.lng("exitEpochMillis", exitMs),
+                        exitDateIst = ex.str("exitDateIst", exitComp.dateString),
+                        exitTimeIst = ex.str("exitTimeIst", exitComp.timeString),
+                        individualExitR = ex.dbl("individualExitR", 0.0),
+                        weightedRContribution = ex.dbl("weightedRContribution", 0.0),
+                        realizedPnl = ex.dbl("realizedPnl", 0.0),
+                        exitReason = ex.str("exitReason", ""),
+                        auditNote = ex.str("auditNote", ""),
+                    )
+                }.orEmpty()
+
+                val parsedShots = (obj["screenshots"] as? List<*>)?.mapNotNull { rawShot ->
+                    @Suppress("UNCHECKED_CAST")
+                    val sh = rawShot as? Map<String, Any?> ?: return@mapNotNull null
+                    val path = sh.str("localPath", "")
+                    if (path.isBlank()) return@mapNotNull null
+                    TradeScreenshot(
+                        localPath = path,
+                        stage = ScreenshotStage.fromString(sh.str("stage", "SETUP")).name,
+                        sha256Hash = sh.str("sha256Hash", ""),
+                        mimeType = sh.str("mimeType", "image/png"),
+                        widthPx = sh.lng("widthPx", 0L).toInt(),
+                        heightPx = sh.lng("heightPx", 0L).toInt(),
+                        fileSizeBytes = sh.lng("fileSizeBytes", 0L),
+                        caption = sh.str("caption", ""),
+                    )
+                }.orEmpty()
+
                 val trade = Trade(
                     tradeCode = obj.str("tradeCode", "GE-${i + 1}"),
                     instrument = obj.str("instrument", "XAUUSD"),
                     strategyName = obj.str("strategyName", "Restored Strategy"),
                     setupName = obj.str("setupName", ""),
+                    timeframe = obj.str("timeframe", "M15"),
                     direction = TradeDirection.fromString(obj.str("direction", "BUY")).name,
                     status = TradeStatus.fromString(obj.str("status", "WIN")).name,
+                    lifecycleStatus = TradeLifecycleStatus.fromString(obj.str("lifecycleStatus", "CLOSED")).name,
                     entryEpochMillis = entryMs,
                     exitEpochMillis = exitMs,
                     entryDateIst = obj.str("entryDateIst", entryComp.dateString),
@@ -562,6 +642,7 @@ object CsvBackupManager {
                     exitPrice = obj.dbl("exitPrice", 0.0),
                     stopLoss = obj.optDbl("stopLoss"),
                     takeProfit = obj.optDbl("takeProfit"),
+                    initialPositionSize = obj.dbl("initialPositionSize", 1.0).coerceAtLeast(0.0001),
                     mfe = obj.optDbl("mfe"),
                     mae = obj.optDbl("mae"),
                     riskAmount = obj.dbl("riskAmount", 0.0),
@@ -575,8 +656,13 @@ object CsvBackupManager {
                     entryReason = obj.str("entryReason", ""),
                     exitReason = obj.str("exitReason", ""),
                     notes = obj.str("notes", ""),
+                    mistakes = obj.str("mistakes", ""),
+                    tradeQuality = obj.str("tradeQuality", "A"),
+                    emotionalState = obj.str("emotionalState", "Calm"),
                     ruleFollowed = obj.bool("ruleFollowed", true),
                     tags = tags,
+                    exits = parsedExits,
+                    screenshots = parsedShots,
                 )
                 parsedTrades.add(trade)
                 if (duplicateFingerprint(trade) in existingKeys) {

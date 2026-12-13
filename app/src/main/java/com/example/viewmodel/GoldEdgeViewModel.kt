@@ -1,17 +1,28 @@
 package com.example.viewmodel
 
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.LocalAssistedScreenshotAnalyzer
+import com.example.ai.ScreenshotAnalyzerService
+import com.example.ai.ScreenshotReviewDraft
 import com.example.analytics.AnalyticsEngine
 import com.example.analytics.IstTimeEngine
+import com.example.analytics.PartialExitEngine
 import com.example.data.GoldEdgeRepository
+import com.example.data.local.AppPreferences
+import com.example.data.local.GoldEdgePreferencesStore
+import com.example.data.local.ScreenshotStorageManager
 import com.example.model.DateRangeFilter
+import com.example.model.ScreenshotStage
 import com.example.model.SessionKey
 import com.example.model.Strategy
 import com.example.model.TimeBucketMode
 import com.example.model.Trade
 import com.example.model.TradeDirection
+import com.example.model.TradeScreenshot
+import com.example.model.TradeSortOption
 import com.example.model.TradeStatus
 import com.example.model.UserSettings
 import kotlinx.coroutines.CancellationException
@@ -21,6 +32,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -34,8 +46,11 @@ sealed interface UiState<out T> {
 
 enum class GoldEdgeDestination(val label: String, val shortLabel: String) {
     DASHBOARD("Dashboard", "Dash"),
+    SCREENSHOT_ANALYZER("Screenshot Analyzer", "Scan"),
+    SCREENSHOT_REVIEW("Review Extraction", "Review"),
     ADD_TRADE("Add Trade", "Add"),
     TRADE_HISTORY("Trade History", "History"),
+    TRADE_DETAILS("Trade Details", "Detail"),
     ANALYTICS("Analytics", "Stats"),
     TIME_ANALYSIS("Time Analysis", "Time"),
     DAY_ANALYSIS("Day Analysis", "Days"),
@@ -54,8 +69,11 @@ data class GoldEdgeUiBundle(
     val errorMessage: String? = null,
     val demoModeActive: Boolean = false,
     val allTrades: List<Trade> = emptyList(),
+    val sortedFilteredTrades: List<Trade> = emptyList(),
+    val sortOption: TradeSortOption = TradeSortOption.NEWEST,
     val strategies: List<Strategy> = emptyList(),
     val settings: UserSettings = UserSettings(),
+    val appPreferences: AppPreferences = AppPreferences(),
     val filter: AnalyticsEngine.FilterCriteria = AnalyticsEngine.FilterCriteria(),
     val timeBucketModeOverride: TimeBucketMode? = null,
     val customIntervalOverride: Int? = null,
@@ -68,10 +86,16 @@ data class GoldEdgeUiBundle(
 
 class GoldEdgeViewModel(
     private val repository: GoldEdgeRepository,
+    private val screenshotStorage: ScreenshotStorageManager? = null,
+    private val preferencesStore: GoldEdgePreferencesStore? = null,
+    private val screenshotAnalyzer: ScreenshotAnalyzerService = LocalAssistedScreenshotAnalyzer(),
 ) : ViewModel() {
 
     private val _filter = MutableStateFlow(AnalyticsEngine.FilterCriteria())
     val filter: StateFlow<AnalyticsEngine.FilterCriteria> = _filter.asStateFlow()
+
+    private val _sortOption = MutableStateFlow(TradeSortOption.NEWEST)
+    val sortOption: StateFlow<TradeSortOption> = _sortOption.asStateFlow()
 
     private val _demoMode = MutableStateFlow(false)
     val demoMode: StateFlow<Boolean> = _demoMode.asStateFlow()
@@ -85,8 +109,24 @@ class GoldEdgeViewModel(
     private val _editingTrade = MutableStateFlow<Trade?>(null)
     val editingTrade: StateFlow<Trade?> = _editingTrade.asStateFlow()
 
+    private val _selectedTradeId = MutableStateFlow<String?>(null)
+    val selectedTradeId: StateFlow<String?> = _selectedTradeId.asStateFlow()
+
     private val _isSaving = MutableStateFlow(false)
     val isSaving: StateFlow<Boolean> = _isSaving.asStateFlow()
+
+    private val _isAnalyzingScreenshots = MutableStateFlow(false)
+    val isAnalyzingScreenshots: StateFlow<Boolean> = _isAnalyzingScreenshots.asStateFlow()
+
+    private val _analyzerDraft = MutableStateFlow<ScreenshotReviewDraft?>(null)
+    val analyzerDraft: StateFlow<ScreenshotReviewDraft?> = _analyzerDraft.asStateFlow()
+
+    private val _storageStats = MutableStateFlow(ScreenshotStorageManager.StorageStats())
+    val storageStats: StateFlow<ScreenshotStorageManager.StorageStats> = _storageStats.asStateFlow()
+
+    private val appPrefsFlow: StateFlow<AppPreferences> = (preferencesStore?.preferencesFlow ?: flowOf(AppPreferences()))
+        .catch { emit(AppPreferences()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AppPreferences())
 
     // Reactive local Room Database flows (no login or network required)
     private val tradesStream: StateFlow<UiState<List<Trade>>> = repository.observeTrades()
@@ -116,15 +156,25 @@ class GoldEdgeViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
+    init {
+        viewModelScope.launch {
+            preferencesStore?.preferencesFlow?.collect { prefs ->
+                _sortOption.value = prefs.preferredSortOption
+            }
+        }
+        refreshStorageStats()
+    }
+
     // Combined authoritative UI state powered by centralized AnalyticsEngine
     val uiBundle: StateFlow<GoldEdgeUiBundle> = combine(
         tradesStream,
         strategiesStream,
         settingsStream,
-        combine(_filter, _demoMode, _timeBucketOverride, _customIntervalOverride) { f, d, tbm, ci ->
-            FilterAndMode(f, d, tbm, ci)
+        appPrefsFlow,
+        combine(_filter, _demoMode, _timeBucketOverride, _customIntervalOverride, _sortOption) { f, d, tbm, ci, sort ->
+            FilterAndMode(f, d, tbm, ci, sort)
         },
-    ) { tradesState, strategiesState, settingsState, fm ->
+    ) { tradesState, strategiesState, settingsState, prefs, fm ->
         val isLoading = !fm.demoMode && (tradesState is UiState.Loading || settingsState is UiState.Loading)
         val err = when {
             fm.demoMode -> null
@@ -142,6 +192,7 @@ class GoldEdgeViewModel(
         val activeStrategies = if (fm.demoMode) DemoSampleData.buildDemoStrategies() else realStrategies
 
         val filtered = AnalyticsEngine.filterTrades(activeTrades, fm.filter)
+        val sortedFiltered = AnalyticsEngine.sortTrades(filtered, fm.sortOption)
         val snapshot = AnalyticsEngine.computeFullAnalytics(
             trades = filtered,
             settings = settings,
@@ -155,8 +206,11 @@ class GoldEdgeViewModel(
             errorMessage = err,
             demoModeActive = fm.demoMode,
             allTrades = activeTrades,
+            sortedFilteredTrades = sortedFiltered,
+            sortOption = fm.sortOption,
             strategies = activeStrategies,
             settings = settings,
+            appPreferences = prefs,
             filter = fm.filter,
             timeBucketModeOverride = fm.timeBucketOverride,
             customIntervalOverride = fm.customIntervalOverride,
@@ -170,9 +224,10 @@ class GoldEdgeViewModel(
         val demoMode: Boolean,
         val timeBucketOverride: TimeBucketMode?,
         val customIntervalOverride: Int?,
+        val sortOption: TradeSortOption,
     )
 
-    // --- Filters & View Controls ---
+    // --- Filters, Sorting & Navigation Context ---
 
     fun setDateRange(range: DateRangeFilter, customStart: String = "", customEnd: String = "") {
         _filter.value = _filter.value.copy(
@@ -202,6 +257,11 @@ class GoldEdgeViewModel(
         _filter.value = _filter.value.copy(searchQuery = query)
     }
 
+    fun setSortOption(option: TradeSortOption) {
+        _sortOption.value = option
+        viewModelScope.launch { preferencesStore?.setSortOption(option) }
+    }
+
     fun resetFilters() {
         _filter.value = AnalyticsEngine.FilterCriteria()
     }
@@ -225,6 +285,10 @@ class GoldEdgeViewModel(
         _editingTrade.value = trade
     }
 
+    fun selectTradeForDetails(tradeId: String?) {
+        _selectedTradeId.value = tradeId
+    }
+
     fun clearSnackbar() {
         _snackbarMessage.value = null
     }
@@ -238,9 +302,213 @@ class GoldEdgeViewModel(
         return String.format(Locale.US, "GE-%04d", count)
     }
 
+    // --- Screenshot Storage & Analyzer Flow ---
+
+    fun importScreenshotUrisForDraft(
+        urisWithStages: List<Pair<Uri, ScreenshotStage>>,
+        targetExistingTradeId: String? = null,
+        onReady: () -> Unit = {},
+    ) {
+        if (urisWithStages.isEmpty()) {
+            showMessage("Select at least one screenshot to analyze.")
+            return
+        }
+        val storage = screenshotStorage
+        viewModelScope.launch {
+            _isAnalyzingScreenshots.value = true
+            val storedScreenshots = mutableListOf<TradeScreenshot>()
+            urisWithStages.forEach { (uri, stage) ->
+                if (storage != null) {
+                    storage.importFromUri(uri = uri, stage = stage).onSuccess { shot ->
+                        storedScreenshots.add(shot)
+                    }.onFailure { err ->
+                        Log.w(TAG, "Screenshot copy failed for $uri", err)
+                    }
+                } else {
+                    storedScreenshots.add(
+                        TradeScreenshot(
+                            localPath = uri.toString(),
+                            stage = stage.name,
+                            createdAtMillis = System.currentTimeMillis(),
+                        )
+                    )
+                }
+            }
+            if (storedScreenshots.isEmpty()) {
+                _isAnalyzingScreenshots.value = false
+                showMessage("Could not read selected image file(s). Try PNG, JPG, or WebP images.")
+                return@launch
+            }
+            val bundleNow = uiBundle.value
+            val draft = screenshotAnalyzer.analyzeScreenshots(
+                screenshots = storedScreenshots,
+                existingTrades = bundleNow.allTrades,
+                settings = bundleNow.settings,
+                targetExistingTradeId = targetExistingTradeId,
+                strictNoGuessing = bundleNow.appPreferences.aiStrictNoGuessingMode,
+                autoDuplicateCheck = bundleNow.appPreferences.aiAutoDuplicateCheck,
+            )
+            _analyzerDraft.value = draft
+            _isAnalyzingScreenshots.value = false
+            refreshStorageStats()
+            onReady()
+        }
+    }
+
+    fun addScreenshotsToCurrentDraft(
+        uris: List<Uri>,
+        stage: ScreenshotStage = ScreenshotStage.RESULT,
+    ) {
+        val current = _analyzerDraft.value ?: return
+        if (uris.isEmpty()) return
+        val storage = screenshotStorage
+        viewModelScope.launch {
+            _isAnalyzingScreenshots.value = true
+            val added = mutableListOf<TradeScreenshot>()
+            uris.forEach { uri ->
+                if (storage != null) {
+                    storage.importFromUri(uri = uri, stage = stage).onSuccess { added.add(it) }
+                } else {
+                    added.add(TradeScreenshot(localPath = uri.toString(), stage = stage.name))
+                }
+            }
+            val combined = current.screenshots + added
+            val bundleNow = uiBundle.value
+            val refreshed = screenshotAnalyzer.analyzeScreenshots(
+                screenshots = combined,
+                existingTrades = bundleNow.allTrades,
+                settings = bundleNow.settings,
+                targetExistingTradeId = current.targetExistingTradeId,
+                strictNoGuessing = bundleNow.appPreferences.aiStrictNoGuessingMode,
+                autoDuplicateCheck = bundleNow.appPreferences.aiAutoDuplicateCheck,
+            )
+            _analyzerDraft.value = refreshed
+            _isAnalyzingScreenshots.value = false
+            refreshStorageStats()
+            if (added.isNotEmpty()) {
+                showMessage("Added ${added.size} screenshot(s) to this trade review")
+            }
+        }
+    }
+
+    fun removeScreenshotFromDraft(screenshotId: String) {
+        val current = _analyzerDraft.value ?: return
+        val removed = current.screenshots.firstOrNull { it.id == screenshotId }
+        val remaining = current.screenshots.filterNot { it.id == screenshotId }
+        _analyzerDraft.value = current.copy(screenshots = remaining)
+        if (removed != null) {
+            viewModelScope.launch {
+                screenshotStorage?.deleteFileIfPrivate(removed.localPath)
+                refreshStorageStats()
+            }
+        }
+    }
+
+    fun clearAnalyzerDraft() {
+        _analyzerDraft.value = null
+    }
+
+    suspend fun copyScreenshotsToPrivateStorage(
+        uris: List<Uri>,
+        stage: ScreenshotStage = ScreenshotStage.SETUP,
+    ): List<TradeScreenshot> {
+        val storage = screenshotStorage ?: return uris.map {
+            TradeScreenshot(localPath = it.toString(), stage = stage.name)
+        }
+        val list = mutableListOf<TradeScreenshot>()
+        uris.forEach { uri ->
+            storage.importFromUri(uri = uri, stage = stage).onSuccess { list.add(it) }
+        }
+        refreshStorageStats()
+        return list
+    }
+
+    fun attachScreenshotsToExistingTrade(
+        tradeId: String,
+        uris: List<Uri>,
+        stage: ScreenshotStage,
+        onComplete: () -> Unit = {},
+    ) {
+        if (_demoMode.value) {
+            showMessage("Disable Demo Mode to attach screenshots to real trades.")
+            return
+        }
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            val copied = copyScreenshotsToPrivateStorage(uris, stage)
+            val result = repository.attachScreenshotsToTrade(tradeId, copied)
+            _isSaving.value = false
+            result.fold(
+                onSuccess = { count ->
+                    showMessage(
+                        if (count > 0) "Attached $count screenshot(s) to trade"
+                        else "Screenshot(s) already attached to this trade"
+                    )
+                    onComplete()
+                },
+                onFailure = { e -> showMessage("Attach failed: ${e.localizedMessage ?: "Unknown error"}") },
+            )
+        }
+    }
+
+    fun deleteScreenshotAttachment(screenshot: TradeScreenshot) {
+        if (_demoMode.value) {
+            showMessage("Demo trades are read-only preview samples.")
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.removeScreenshot(screenshot.id)
+            result.fold(
+                onSuccess = {
+                    screenshotStorage?.deleteFileIfPrivate(screenshot.localPath)
+                    refreshStorageStats()
+                    showMessage("Screenshot removed")
+                },
+                onFailure = { e -> showMessage("Remove failed: ${e.localizedMessage ?: "Unknown error"}") },
+            )
+        }
+    }
+
+    fun refreshStorageStats() {
+        val storage = screenshotStorage ?: return
+        viewModelScope.launch {
+            _storageStats.value = storage.getStorageStats()
+        }
+    }
+
+    fun cleanupOrphanScreenshots() {
+        val storage = screenshotStorage ?: return
+        viewModelScope.launch {
+            val referenced = uiBundle.value.allTrades
+                .flatMap { it.allScreenshotPaths() }
+                .toSet()
+            val deleted = storage.cleanupOrphanFiles(referenced)
+            _storageStats.value = storage.getStorageStats()
+            showMessage(
+                if (deleted > 0) "Cleaned up $deleted unreferenced screenshot file(s)"
+                else "Storage is clean — no orphan screenshot files found"
+            )
+        }
+    }
+
+    // --- Preferences (DataStore) ---
+
+    fun updateAiStrictNoGuessing(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesStore?.setAiStrictNoGuessingMode(enabled)
+        }
+    }
+
+    fun updateAiAutoDuplicateCheck(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesStore?.setAiAutoDuplicateCheck(enabled)
+        }
+    }
+
     // --- Local Room Database Mutations ---
 
-    fun saveTrade(trade: Trade, isEdit: Boolean, onSuccess: () -> Unit = {}) {
+    fun saveTrade(trade: Trade, isEdit: Boolean, onSuccess: (String) -> Unit = {}) {
         if (_demoMode.value) {
             showMessage("Disable Demo Mode in Settings or the top banner to save real trades.")
             return
@@ -254,10 +522,13 @@ class GoldEdgeViewModel(
             }
             _isSaving.value = false
             result.fold(
-                onSuccess = {
+                onSuccess = { savedId ->
                     _editingTrade.value = null
+                    _analyzerDraft.value = null
+                    preferencesStore?.setLastSelectedStrategy(trade.strategyName)
+                    refreshStorageStats()
                     showMessage(if (isEdit) "Trade ${trade.tradeCode} updated" else "Trade ${trade.tradeCode} saved")
-                    onSuccess()
+                    onSuccess(savedId)
                 },
                 onFailure = { e ->
                     showMessage("Save failed: ${e.localizedMessage ?: "Unknown error"}")
@@ -266,7 +537,34 @@ class GoldEdgeViewModel(
         }
     }
 
-    fun deleteTrade(trade: Trade) {
+    fun savePartialExits(
+        trade: Trade,
+        exitInputs: List<PartialExitEngine.ExitInput>,
+        onSuccess: () -> Unit = {},
+    ) {
+        if (_demoMode.value) {
+            showMessage("Disable Demo Mode to record partial exits on real trades.")
+            return
+        }
+        viewModelScope.launch {
+            _isSaving.value = true
+            val result = repository.replaceTradeExits(trade, exitInputs)
+            _isSaving.value = false
+            result.fold(
+                onSuccess = { updated ->
+                    showMessage(
+                        "Exits updated · Realized ${AnalyticsEngine.formatR(updated.rMultiple)} (${updated.lifecycleStatusEnum().label})"
+                    )
+                    onSuccess()
+                },
+                onFailure = { e ->
+                    showMessage(e.message ?: "Failed to update partial exits")
+                },
+            )
+        }
+    }
+
+    fun deleteTrade(trade: Trade, onSuccess: () -> Unit = {}) {
         if (_demoMode.value) {
             showMessage("Demo trades are read-only preview samples.")
             return
@@ -274,7 +572,17 @@ class GoldEdgeViewModel(
         viewModelScope.launch {
             val result = repository.deleteTrade(trade.id)
             result.fold(
-                onSuccess = { showMessage("Deleted ${trade.tradeCode}") },
+                onSuccess = {
+                    trade.allScreenshotPaths().forEach { path ->
+                        screenshotStorage?.deleteFileIfPrivate(path)
+                    }
+                    if (_selectedTradeId.value == trade.id) {
+                        _selectedTradeId.value = null
+                    }
+                    refreshStorageStats()
+                    showMessage("Deleted ${trade.tradeCode}")
+                    onSuccess()
+                },
                 onFailure = { e -> showMessage("Delete failed: ${e.localizedMessage ?: "Unknown error"}") },
             )
         }
@@ -345,6 +653,7 @@ class GoldEdgeViewModel(
         viewModelScope.launch {
             _isSaving.value = true
             val result = repository.saveSettings(settings)
+            preferencesStore?.setDarkTheme(settings.darkThemeEnabled)
             _isSaving.value = false
             result.fold(
                 onSuccess = { if (showToast) showMessage("Settings saved") },

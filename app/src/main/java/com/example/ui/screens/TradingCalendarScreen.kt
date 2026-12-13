@@ -264,7 +264,7 @@ fun TradingCalendarScreen(
                     Text("No trades recorded on this date.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
                     Text(
-                        text = "Daily P&L: ${AnalyticsEngine.formatCurrency(dayData.netPnl, currency, true)} · ${dayData.totalTrades} trades (${dayData.wins}W / ${dayData.losses}L) · WR ${AnalyticsEngine.formatPercent(dayData.winRate)}",
+                        text = "Daily P&L: ${AnalyticsEngine.formatCurrency(dayData.netPnl, currency, true)} (${AnalyticsEngine.formatR(dayData.netR)}) · ${dayData.totalTrades} trades (${dayData.wins}W / ${dayData.losses}L / ${dayData.breakevens}BE) · WR ${AnalyticsEngine.formatWinRate(dayData.winRate, dayData.wins + dayData.losses)}",
                         style = MaterialTheme.typography.labelMedium,
                         color = if (dayData.netPnl >= 0) tradingColors.profit else tradingColors.loss,
                     )
@@ -281,7 +281,7 @@ fun TradingCalendarScreen(
                                 val entry12h = IstTimeEngine.formatStoredTime12Hour(t.entryTimeIst, t.entryEpochMillis)
                                 val exit12h = IstTimeEngine.formatStoredTime12Hour(t.exitTimeIst, t.exitEpochMillis)
                                 Text("${t.tradeCode} · ${t.direction} · ${t.strategyName}", style = MaterialTheme.typography.titleSmall)
-                                Text("$entry12h → $exit12h IST (${t.sessionName})", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("$entry12h → $exit12h IST (${t.sessionName}) · ${AnalyticsEngine.formatR(t.rMultiple)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Text(
                                 text = AnalyticsEngine.formatCurrency(t.actualPnl, currency, true),
@@ -308,7 +308,7 @@ fun TradingCalendarScreen(
                 ) {
                     Column {
                         Text(m.displayName, style = MaterialTheme.typography.titleSmall)
-                        Text("${m.totalTrades} trades · ${m.tradingDays} active days · ${AnalyticsEngine.formatPercent(m.winRate)} WR", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("${m.totalTrades} trades · ${m.tradingDays} active days · ${AnalyticsEngine.formatR(m.netR)} · ${AnalyticsEngine.formatWinRate(m.winRate, m.wins + m.losses)} WR", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Text(
                         text = AnalyticsEngine.formatCurrency(m.netPnl, currency, true),

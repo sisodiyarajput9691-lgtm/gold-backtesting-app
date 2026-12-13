@@ -62,17 +62,19 @@ fun DayAnalysisScreen(
             return@Column
         }
 
-        // 4 Summary Identification Cards
+        // 6 Summary Identification Cards (Weekday + Calendar Day + Avg Daily R)
+        val cal = bundle.analytics.calendarReport
+        val dash = bundle.analytics.dashboard
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             KpiMetricCard(
-                label = "Best Performing Day",
+                label = "Best Weekday",
                 value = report.bestPerformingDay?.dayName ?: "—",
                 subValue = report.bestPerformingDay?.let { AnalyticsEngine.formatCurrency(it.netProfit, currency, true) },
                 valueColor = tradingColors.profit,
                 modifier = Modifier.weight(1f),
             )
             KpiMetricCard(
-                label = "Worst Performing Day",
+                label = "Worst Weekday",
                 value = report.worstPerformingDay?.dayName ?: "—",
                 subValue = report.worstPerformingDay?.let { AnalyticsEngine.formatCurrency(it.netProfit, currency, true) },
                 valueColor = tradingColors.loss,
@@ -81,17 +83,33 @@ fun DayAnalysisScreen(
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             KpiMetricCard(
-                label = "Highest Win-Rate Day",
-                value = report.highestWinRateDay?.dayName ?: "—",
-                subValue = report.highestWinRateDay?.let { "${AnalyticsEngine.formatPercent(it.winRate)} (${it.totalTrades}t)" },
+                label = "Best Calendar Day",
+                value = cal.bestDay?.dateIst ?: "—",
+                subValue = cal.bestDay?.let { "${AnalyticsEngine.formatCurrency(it.netPnl, currency, true)} · ${AnalyticsEngine.formatR(it.netR)}" },
                 valueColor = tradingColors.profit,
                 modifier = Modifier.weight(1f),
             )
             KpiMetricCard(
-                label = "Lowest Win-Rate Day",
-                value = report.lowestWinRateDay?.dayName ?: "—",
-                subValue = report.lowestWinRateDay?.let { "${AnalyticsEngine.formatPercent(it.winRate)} (${it.totalTrades}t)" },
+                label = "Worst Calendar Day",
+                value = cal.worstDay?.dateIst ?: "—",
+                subValue = cal.worstDay?.let { "${AnalyticsEngine.formatCurrency(it.netPnl, currency, true)} · ${AnalyticsEngine.formatR(it.netR)}" },
                 valueColor = tradingColors.loss,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            KpiMetricCard(
+                label = "Avg Daily R",
+                value = AnalyticsEngine.formatR(dash.averageDailyR),
+                subValue = "Avg Daily P&L: ${AnalyticsEngine.formatCurrency(dash.averageDailyPnl, currency, true)}",
+                valueColor = if (dash.averageDailyR >= 0.0) tradingColors.profit else tradingColors.loss,
+                modifier = Modifier.weight(1f),
+            )
+            KpiMetricCard(
+                label = "Highest Win-Rate Day",
+                value = report.highestWinRateDay?.dayName ?: "—",
+                subValue = report.highestWinRateDay?.let { "${AnalyticsEngine.formatPercent(it.winRate)} (${it.totalTrades}t)" },
+                valueColor = tradingColors.profit,
                 modifier = Modifier.weight(1f),
             )
         }

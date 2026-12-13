@@ -1,0 +1,390 @@
+package com.example
+
+import com.example.ai.FieldConfidence
+import com.example.ai.FieldSource
+import com.example.ai.LocalAssistedScreenshotAnalyzer
+import com.example.ai.ScreenshotExtractionEngine
+import com.example.analytics.AnalyticsEngine
+import com.example.analytics.IstTimeEngine
+import com.example.analytics.PartialExitEngine
+import com.example.model.ScreenshotStage
+import com.example.model.Trade
+import com.example.model.TradeDirection
+import com.example.model.TradeLifecycleStatus
+import com.example.model.TradeScreenshot
+import com.example.model.TradeStatus
+import com.example.model.UserSettings
+import com.example.model.WinRateDenominatorMode
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Mandatory GOLD EDGE v2.1 verification suite covering:
+ * - Partial Exit Engine (all weighted Realized R scenarios, BE = 0R / N/A Win Rate,
+ *   multi-leg weighted average exit price, partial remaining volume, over-closing guard,
+ *   BUY & SELL price-to-R math, duplicate exit detection).
+ * - Structured Vision JSON parsing (clean JSON, markdown-fenced JSON, UNKNOWN / invalid rejection).
+ * - Multi-screenshot unification into ONE trade draft, conflict detection, calculated vs extracted
+ *   provenance separation, duplicate SHA-256 / metadata detection, and strict no-guessing behavior.
+ */
+class PartialExitAndScreenshotTest {
+
+    @Test
+    fun `partial exit 50 percent at +1R and 50 percent at -1R equals 0R Breakeven with N_A win rate`() {
+        val summary = PartialExitEngine.evaluateExits(
+            tradeId = "T-BE",
+            direction = TradeDirection.BUY,
+            entryPrice = 2650.0,
+            stopLoss = 2640.0, // 1R = $10
+            initialPositionSize = 1.0,
+            initialRiskAmount = 100.0,
+            exits = listOf(
+                PartialExitEngine.ExitInput(closedVolume = 0.5, exitPrice = 2660.0, exitReason = "TP1 +1R"),
+                PartialExitEngine.ExitInput(closedVolume = 0.5, exitPrice = 2640.0, exitReason = "SL -1R"),
+            ),
+        )
+
+        assertTrue(summary.isValid)
+        assertEquals(0.0, summary.totalRealizedR, 0.0001)
+        assertEquals(0.0, summary.totalRealizedPnl, 0.001)
+        assertEquals(0.0, summary.remainingVolume, 0.0001)
+        assertEquals(100.0, summary.closedPercentage, 0.001)
+        assertEquals(2650.0, summary.weightedAverageExitPrice!!, 0.001)
+        assertEquals(TradeStatus.BREAKEVEN, summary.finalOutcome)
+        assertEquals(TradeLifecycleStatus.BREAK_EVEN, summary.lifecycleStatus)
+        assertEquals(0.5, summary.computedExits[0].weightedRContribution, 0.0001)
+        assertEquals(-0.5, summary.computedExits[1].weightedRContribution, 0.0001)
+
+        // Apply to trade and verify AnalyticsEngine counts: Total=1, Wins=0, Losses=0, BE=1, Win Rate="N/A"
+        val entry = IstTimeEngine.parseIstDateTime("2026-12-10", "13:30:00")!!
+        val exit = IstTimeEngine.parseIstDateTime("2026-12-10", "14:45:00")!!
+        val baseTrade = Trade(
+            id = "T-BE",
+            tradeCode = "GE-BE",
+            direction = TradeDirection.BUY.name,
+            entryEpochMillis = entry.epochMillis,
+            exitEpochMillis = exit.epochMillis,
+            entryDateIst = entry.dateString,
+            entryTimeIst = entry.timeString,
+            exitDateIst = exit.dateString,
+            exitTimeIst = exit.timeString,
+            entryPrice = 2650.0,
+            stopLoss = 2640.0,
+            initialPositionSize = 1.0,
+            riskAmount = 100.0,
+        )
+        val applied = PartialExitEngine.applyExitsToTrade(
+            baseTrade,
+            listOf(
+                PartialExitEngine.ExitInput(closedVolume = 0.5, exitPrice = 2660.0, exitEpochMillis = exit.epochMillis),
+                PartialExitEngine.ExitInput(closedVolume = 0.5, exitPrice = 2640.0, exitEpochMillis = exit.epochMillis),
+            ),
+        ).getOrThrow()
+
+        val settings = UserSettings(winRateDenominatorMode = WinRateDenominatorMode.EXCLUDE_BREAKEVEN.name)
+        val snap = AnalyticsEngine.computeFullAnalytics(listOf(applied), settings)
+        assertEquals(1, snap.dashboard.totalTrades)
+        assertEquals(0, snap.dashboard.winningTrades)
+        assertEquals(0, snap.dashboard.losingTrades)
+        assertEquals(1, snap.dashboard.breakevenTrades)
+        assertEquals(0.0, snap.dashboard.totalRealizedR, 0.001)
+        assertEquals("N/A", AnalyticsEngine.formatWinRate(snap.dashboard.winRate, snap.dashboard.resolvedDenominator))
+    }
+
+    @Test
+    fun `partial exit 50 percent at +1R and 50 percent at +2R equals +1_5R Win`() {
+        val summary = PartialExitEngine.evaluateExits(
+            tradeId = "T-WIN",
+            direction = TradeDirection.BUY,
+            entryPrice = 2650.0,
+            stopLoss = 2640.0,
+            initialPositionSize = 1.0,
+            initialRiskAmount = 100.0,
+            exits = listOf(
+                PartialExitEngine.ExitInput(closedVolume = 0.5, exitPrice = 2660.0), // +1R * 0.5 = +0.5R
+                PartialExitEngine.ExitInput(closedVolume = 0.5, exitPrice = 2670.0), // +2R * 0.5 = +1.0R
+            ),
+        )
+        assertTrue(summary.isValid)
+        assertEquals(1.5, summary.totalRealizedR, 0.0001)
+        assertEquals(150.0, summary.totalRealizedPnl, 0.01)
+        assertEquals(2665.0, summary.weightedAverageExitPrice!!, 0.01)
+        assertEquals(TradeStatus.WIN, summary.finalOutcome)
+        assertEquals(TradeLifecycleStatus.CLOSED, summary.lifecycleStatus)
+    }
+
+    @Test
+    fun `partial exit 25 percent at +1R and 75 percent at -1R equals -0_5R Loss`() {
+        val summary = PartialExitEngine.evaluateExits(
+            tradeId = "T-LOSS",
+            direction = TradeDirection.SELL,
+            entryPrice = 2650.0,
+            stopLoss = 2660.0, // SELL 1R = $10 move down
+            initialPositionSize = 2.0,
+            initialRiskAmount = 200.0,
+            exits = listOf(
+                PartialExitEngine.ExitInput(closedVolume = 0.5, exitPrice = 2640.0), // 25% * +1R = +0.25R
+                PartialExitEngine.ExitInput(closedVolume = 1.5, exitPrice = 2660.0), // 75% * -1R = -0.75R
+            ),
+        )
+        assertTrue(summary.isValid)
+        assertEquals(-0.5, summary.totalRealizedR, 0.0001)
+        assertEquals(-100.0, summary.totalRealizedPnl, 0.01)
+        assertEquals(2655.0, summary.weightedAverageExitPrice!!, 0.01)
+        assertEquals(TradeStatus.LOSS, summary.finalOutcome)
+        assertEquals(TradeLifecycleStatus.CLOSED, summary.lifecycleStatus)
+    }
+
+    @Test
+    fun `three-leg partial exits, single 100 percent exit, partially closed trade, and over-closing rejection`() {
+        // 30% at +1R, 30% at +2R, 40% at +3R => 0.3 + 0.6 + 1.2 = +2.1R
+        val threeLeg = PartialExitEngine.evaluateExits(
+            tradeId = "T-3",
+            direction = TradeDirection.BUY,
+            entryPrice = 2600.0,
+            stopLoss = 2590.0,
+            initialPositionSize = 1.0,
+            initialRiskAmount = 100.0,
+            exits = listOf(
+                PartialExitEngine.ExitInput(closedVolume = 0.3, exitPrice = 2610.0),
+                PartialExitEngine.ExitInput(closedVolume = 0.3, exitPrice = 2620.0),
+                PartialExitEngine.ExitInput(closedVolume = 0.4, exitPrice = 2630.0),
+            ),
+        )
+        assertTrue(threeLeg.isValid)
+        assertEquals(2.1, threeLeg.totalRealizedR, 0.0001)
+        assertEquals(2621.0, threeLeg.weightedAverageExitPrice!!, 0.01) // 0.3*2610 + 0.3*2620 + 0.4*2630 = 2621
+        assertEquals(TradeStatus.WIN, threeLeg.finalOutcome)
+
+        // Single 100% exit
+        val singleFull = PartialExitEngine.evaluateExits(
+            tradeId = "T-1",
+            direction = TradeDirection.BUY,
+            entryPrice = 2600.0,
+            stopLoss = 2590.0,
+            initialPositionSize = 0.5,
+            initialRiskAmount = 100.0,
+            exits = listOf(PartialExitEngine.ExitInput(closedVolume = 0.5, exitPrice = 2625.0)),
+        )
+        assertTrue(singleFull.isValid)
+        assertEquals(2.5, singleFull.totalRealizedR, 0.0001)
+        assertEquals(100.0, singleFull.closedPercentage, 0.001)
+        assertEquals(TradeLifecycleStatus.CLOSED, singleFull.lifecycleStatus)
+
+        // Partially closed (50% closed, 50% remaining)
+        val partialOpen = PartialExitEngine.evaluateExits(
+            tradeId = "T-OPEN",
+            direction = TradeDirection.BUY,
+            entryPrice = 2600.0,
+            stopLoss = 2590.0,
+            initialPositionSize = 1.0,
+            initialRiskAmount = 100.0,
+            exits = listOf(PartialExitEngine.ExitInput(closedVolume = 0.5, exitPrice = 2610.0)),
+        )
+        assertTrue(partialOpen.isValid)
+        assertEquals(0.5, partialOpen.remainingVolume, 0.0001)
+        assertEquals(50.0, partialOpen.closedPercentage, 0.001)
+        assertEquals(TradeLifecycleStatus.PARTIALLY_CLOSED, partialOpen.lifecycleStatus)
+
+        // Invalid over-closing (1.2 > 1.0)
+        val overClosed = PartialExitEngine.evaluateExits(
+            tradeId = "T-BAD",
+            direction = TradeDirection.BUY,
+            entryPrice = 2600.0,
+            stopLoss = 2590.0,
+            initialPositionSize = 1.0,
+            initialRiskAmount = 100.0,
+            exits = listOf(
+                PartialExitEngine.ExitInput(closedVolume = 0.7, exitPrice = 2610.0),
+                PartialExitEngine.ExitInput(closedVolume = 0.5, exitPrice = 2620.0),
+            ),
+        )
+        assertFalse(overClosed.isValid)
+        assertNotNull(overClosed.validationError)
+
+        // BUY & SELL computeIndividualExitR direct verification
+        assertEquals(2.0, PartialExitEngine.computeIndividualExitR(TradeDirection.BUY, 2650.0, 2645.0, 2660.0)!!, 0.001)
+        assertEquals(-1.0, PartialExitEngine.computeIndividualExitR(TradeDirection.SELL, 2650.0, 2655.0, 2655.0)!!, 0.001)
+        assertEquals(3.0, PartialExitEngine.computeIndividualExitR(TradeDirection.SELL, 2650.0, 2655.0, 2635.0)!!, 0.001)
+
+        // Duplicate exit detection
+        val exitEpoch = IstTimeEngine.parseIstDateTime("2026-12-10", "14:00:00")!!.epochMillis
+        val candidate = PartialExitEngine.ExitInput(closedVolume = 0.5, exitPrice = 2610.0, exitEpochMillis = exitEpoch)
+        val existing = PartialExitEngine.evaluateExits(
+            tradeId = "T-DUP",
+            direction = TradeDirection.BUY,
+            entryPrice = 2600.0,
+            stopLoss = 2590.0,
+            initialPositionSize = 1.0,
+            initialRiskAmount = 100.0,
+            exits = listOf(candidate),
+        ).computedExits
+        assertTrue(PartialExitEngine.isDuplicateExit(existing, candidate))
+    }
+
+    @Test
+    fun `structured vision JSON parsing handles fenced JSON, UNKNOWN fields, and rejects bad numeric strings`() {
+        val fencedJson = """
+            ```json
+            {
+              "symbol": "XAUUSD",
+              "direction": "BUY",
+              "entry_price": 2652.40,
+              "stop_loss": "2647.40",
+              "take_profit": "UNKNOWN",
+              "exit_price": "not_a_number",
+              "trade_date": "2026-12-10",
+              "entry_time": "02:15 PM",
+              "exit_time": "UNKNOWN",
+              "position_size": 0.5,
+              "profit_loss": "N/A",
+              "session": "UNKNOWN",
+              "timeframe": "M15",
+              "screenshot_type": "ENTRY",
+              "confidence": {
+                "symbol": "HIGH",
+                "entry_price": "HIGH",
+                "stop_loss": "LOW"
+              },
+              "missing_fields": ["take_profit", "exit_price"]
+            }
+            ```
+        """.trimIndent()
+
+        val parsed = ScreenshotExtractionEngine.parseStructuredJson(fencedJson, screenshotIndex = 0).getOrThrow()
+        assertEquals("XAUUSD", parsed.symbol)
+        assertEquals("BUY", parsed.direction)
+        assertEquals(2652.40, parsed.entryPrice!!, 0.001)
+        assertEquals(2647.40, parsed.stopLoss!!, 0.001)
+        assertNull(parsed.takeProfit)
+        assertNull(parsed.exitPrice)
+        assertEquals("2026-12-10", parsed.tradeDate)
+        assertEquals("14:15:00", parsed.entryTime)
+        assertNull(parsed.exitTime)
+        assertEquals(0.5, parsed.positionSize!!, 0.001)
+        assertNull(parsed.profitLoss)
+        assertEquals("M15", parsed.timeframe)
+        assertEquals(ScreenshotStage.ENTRY, parsed.screenshotType)
+        assertEquals(FieldConfidence.LOW, parsed.confidence["stop_loss"])
+        assertTrue("take_profit" in parsed.missingFields)
+        assertTrue("exit_price" in parsed.missingFields)
+        assertTrue("profit_loss" in parsed.missingFields)
+
+        // Malformed JSON fails gracefully without throwing uncaught exceptions
+        assertTrue(ScreenshotExtractionEngine.parseStructuredJson("{bad json").isFailure)
+    }
+
+    @Test
+    fun `multi-screenshot merger unifies into one draft, flags conflicts, separates calculated fields, and detects duplicates`() {
+        val shot1Json = """
+            {
+              "symbol": "XAUUSD",
+              "direction": "BUY",
+              "entry_price": 2650.0,
+              "stop_loss": 2645.0,
+              "take_profit": 2665.0,
+              "trade_date": "2026-12-10",
+              "entry_time": "14:00:00",
+              "timeframe": "M15",
+              "screenshot_type": "ENTRY",
+              "confidence": { "entry_price": "HIGH", "stop_loss": "HIGH", "take_profit": "HIGH" }
+            }
+        """.trimIndent()
+
+        val shot2Json = """
+            {
+              "symbol": "XAUUSD",
+              "direction": "BUY",
+              "entry_price": 2651.5,
+              "exit_price": 2660.0,
+              "exit_time": "15:30:00",
+              "profit_loss": 200.0,
+              "screenshot_type": "RESULT",
+              "confidence": { "entry_price": "HIGH", "exit_price": "HIGH", "profit_loss": "LOW" }
+            }
+        """.trimIndent()
+
+        val ext1 = ScreenshotExtractionEngine.parseStructuredJson(shot1Json, 0).getOrThrow()
+        val ext2 = ScreenshotExtractionEngine.parseStructuredJson(shot2Json, 1).getOrThrow()
+
+        val shots = listOf(
+            TradeScreenshot(id = "s1", localPath = "/app/s1.png", stage = ScreenshotStage.ENTRY.name, sha256Hash = "sha_1"),
+            TradeScreenshot(id = "s2", localPath = "/app/s2.png", stage = ScreenshotStage.RESULT.name, sha256Hash = "sha_2"),
+        )
+        val existingTrade = Trade(
+            id = "existing-1",
+            tradeCode = "GE-0010",
+            instrument = "XAUUSD",
+            direction = TradeDirection.BUY.name,
+            entryDateIst = "2026-12-10",
+            entryTimeIst = "14:00:00",
+            entryPrice = 2650.0,
+            screenshots = listOf(TradeScreenshot(id = "old", tradeId = "existing-1", localPath = "/old.png", sha256Hash = "sha_2")),
+        )
+
+        val draft = ScreenshotExtractionEngine.mergeMultiScreenshotExtractions(
+            screenshots = shots,
+            extractions = listOf(ext1, ext2),
+            existingTrades = listOf(existingTrade),
+            settings = UserSettings(),
+        )
+
+        // Unified into 1 draft with both screenshots
+        assertEquals(2, draft.screenshots.size)
+        assertEquals("XAUUSD", draft.symbol)
+        assertEquals(TradeDirection.BUY, draft.direction)
+
+        // Entry price conflict (2650.0 vs 2651.5) detected instead of silent overwrite
+        assertEquals(FieldSource.CONFLICTING, draft.fieldSources["entry_price"])
+        assertTrue(draft.conflicts.any { it.fieldName == "entry_price" })
+
+        // Low-confidence profit_loss marked UNCERTAIN
+        assertEquals(FieldSource.UNCERTAIN, draft.fieldSources["profit_loss"])
+        assertTrue("profit_loss" in draft.uncertainFields)
+
+        // Calculated fields explicitly separated (session derived from IST 14:00 -> LONDON, Planned RR = 3.0, Realized R = 2.0, Duration = 5400s)
+        assertEquals("LONDON", draft.sessionCode)
+        assertEquals(FieldSource.CALCULATED, draft.fieldSources["session"])
+        assertEquals(3.0, draft.calculatedPlannedRR!!, 0.01)
+        assertEquals(2.0, draft.calculatedRealizedR!!, 0.01)
+        assertEquals(5400L, draft.calculatedDurationSeconds)
+
+        // Duplicate screenshot detected by SHA-256 hash
+        assertEquals(1, draft.duplicateMatches.size)
+        assertTrue(draft.duplicateMatches.first().matchedByHash)
+        assertEquals("GE-0010", draft.duplicateMatches.first().existingTrade.tradeCode)
+    }
+
+    @Test
+    fun `LocalAssistedScreenshotAnalyzer obeys strict no-guessing and never invents values`() = runTest {
+        val analyzer = LocalAssistedScreenshotAnalyzer()
+        val shot = TradeScreenshot(
+            id = "s-local",
+            localPath = "/private/shot.png",
+            stage = ScreenshotStage.SETUP.name,
+            sha256Hash = "hash_unique",
+        )
+        val draft = analyzer.analyzeScreenshots(
+            screenshots = listOf(shot),
+            existingTrades = emptyList(),
+            settings = UserSettings(),
+        )
+
+        assertNull(draft.symbol)
+        assertNull(draft.direction)
+        assertNull(draft.entryPrice)
+        assertNull(draft.stopLoss)
+        assertNull(draft.takeProfit)
+        assertNull(draft.exitPrice)
+        assertNull(draft.profitLoss)
+        assertNull(draft.tradeDateIst)
+        assertNull(draft.entryTimeIst)
+        assertEquals(ScreenshotExtractionEngine.ALL_TRACKED_FIELDS.size, draft.missingFields.size)
+        assertTrue(draft.aiStatusTitle.contains("Not Yet Enabled", ignoreCase = true))
+    }
+}

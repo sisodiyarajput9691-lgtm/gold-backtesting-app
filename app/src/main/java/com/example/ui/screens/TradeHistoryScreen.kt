@@ -58,6 +58,7 @@ import com.example.model.DateRangeFilter
 import com.example.model.SessionKey
 import com.example.model.Trade
 import com.example.model.TradeDirection
+import com.example.model.TradeSortOption
 import com.example.model.TradeStatus
 import com.example.ui.components.EmptyJournalState
 import com.example.ui.components.GlobalFilterBar
@@ -66,15 +67,6 @@ import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
 import com.example.ui.theme.LocalTradingColors
 import com.example.ui.theme.MonoFontFamily
-
-private enum class HistorySortField(val label: String) {
-    DATE_DESC("Newest IST"),
-    DATE_ASC("Oldest IST"),
-    PNL_DESC("Highest P&L"),
-    PNL_ASC("Lowest P&L"),
-    R_DESC("Highest R"),
-    DURATION_DESC("Longest Hold"),
-}
 
 @Composable
 fun TradeHistoryScreen(
@@ -85,14 +77,15 @@ fun TradeHistoryScreen(
     onDirectionChange: (TradeDirection?) -> Unit,
     onSessionChange: (String?) -> Unit,
     onStatusChange: (TradeStatus?) -> Unit,
+    onSortChange: (TradeSortOption) -> Unit,
     onResetFilters: () -> Unit,
+    onOpenTradeDetails: (Trade) -> Unit,
     onEditTrade: (Trade) -> Unit,
     onDeleteTrade: (Trade) -> Unit,
     onAddTrade: () -> Unit,
 ) {
     val tradingColors = LocalTradingColors.current
     val currency = bundle.settings.defaultCurrency
-    var sortField by remember { mutableStateOf(HistorySortField.DATE_DESC) }
     var currentPage by remember { mutableIntStateOf(0) }
     val pageSize = 15
     var selectedDetailTrade by remember { mutableStateOf<Trade?>(null) }
@@ -101,16 +94,7 @@ fun TradeHistoryScreen(
     val strategyNames = (bundle.strategies.map { it.name } + bundle.allTrades.map { it.strategyName })
         .filter { it.isNotBlank() }.distinct().sorted()
 
-    val sortedTrades = remember(bundle.analytics.filteredTrades, sortField) {
-        when (sortField) {
-            HistorySortField.DATE_DESC -> bundle.analytics.filteredTrades.sortedByDescending { it.entryEpochMillis }
-            HistorySortField.DATE_ASC -> bundle.analytics.filteredTrades.sortedBy { it.entryEpochMillis }
-            HistorySortField.PNL_DESC -> bundle.analytics.filteredTrades.sortedByDescending { it.actualPnl }
-            HistorySortField.PNL_ASC -> bundle.analytics.filteredTrades.sortedBy { it.actualPnl }
-            HistorySortField.R_DESC -> bundle.analytics.filteredTrades.sortedByDescending { it.rMultiple }
-            HistorySortField.DURATION_DESC -> bundle.analytics.filteredTrades.sortedByDescending { it.holdingDurationSeconds }
-        }
-    }
+    val sortedTrades = bundle.sortedFilteredTrades
 
     val totalPages = ((sortedTrades.size + pageSize - 1) / pageSize).coerceAtLeast(1)
     val safePage = currentPage.coerceIn(0, totalPages - 1)
@@ -193,10 +177,13 @@ fun TradeHistoryScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Icons.Filled.Sort, contentDescription = null, tint = tradingColors.gold, modifier = Modifier.size(16.dp))
-                HistorySortField.entries.forEach { sf ->
+                TradeSortOption.entries.forEach { sf ->
                     FilterChip(
-                        selected = sortField == sf,
-                        onClick = { sortField = sf },
+                        selected = bundle.sortOption == sf,
+                        onClick = {
+                            currentPage = 0
+                            onSortChange(sf)
+                        },
                         label = { Text(sf.label, style = MaterialTheme.typography.labelSmall) },
                     )
                 }
@@ -217,7 +204,7 @@ fun TradeHistoryScreen(
                 TradeLedgerCard(
                     trade = trade,
                     currencyCode = currency,
-                    onClick = { selectedDetailTrade = trade },
+                    onClick = { onOpenTradeDetails(trade) },
                     onEdit = { onEditTrade(trade) },
                     onDelete = { tradePendingDelete = trade },
                 )
@@ -454,6 +441,26 @@ private fun TradeLedgerCard(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    val shotCount = trade.allScreenshotPaths().size
+                    if (trade.exits.isNotEmpty() || shotCount > 0) {
+                        Spacer(Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (trade.exits.isNotEmpty()) {
+                                StatusPill(
+                                    text = "${trade.exits.size} EXIT(S) · ${trade.lifecycleStatusEnum().label.uppercase()}",
+                                    color = tradingColors.info,
+                                    containerColor = tradingColors.info.copy(alpha = 0.14f),
+                                )
+                            }
+                            if (shotCount > 0) {
+                                StatusPill(
+                                    text = "$shotCount SHOT(S)",
+                                    color = tradingColors.gold,
+                                    containerColor = tradingColors.goldContainer,
+                                )
+                            }
+                        }
+                    }
                 }
                 Row {
                     IconButton(onClick = onEdit, modifier = Modifier.size(36.dp)) {

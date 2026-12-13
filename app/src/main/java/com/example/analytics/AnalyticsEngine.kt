@@ -7,6 +7,7 @@ import com.example.model.Strategy
 import com.example.model.TimeBucketMode
 import com.example.model.Trade
 import com.example.model.TradeDirection
+import com.example.model.TradeSortOption
 import com.example.model.TradeStatus
 import com.example.model.UserSettings
 import com.example.model.WinRateDenominatorMode
@@ -37,7 +38,8 @@ object AnalyticsEngine {
         val losingTrades: Int = 0,
         val breakevenTrades: Int = 0,
         val resolvedDenominator: Int = 0,
-        val denominatorLabel: String = "All Resolved Trades (W+L+BE)",
+        val hasResolvedWinLoss: Boolean = false,
+        val denominatorLabel: String = "Non-Breakeven Trades (W + L)",
         val winRate: Double = 0.0,
         val lossRate: Double = 0.0,
         val netProfit: Double = 0.0,
@@ -47,6 +49,7 @@ object AnalyticsEngine {
         val profitFactorInfinite: Boolean = false,
         val averageWin: Double = 0.0,
         val averageLoss: Double = 0.0,
+        val totalRealizedR: Double = 0.0,
         val averageRMultiple: Double = 0.0,
         val averageWinningR: Double = 0.0,
         val averageLosingR: Double = 0.0,
@@ -61,8 +64,11 @@ object AnalyticsEngine {
         val bestDayPnl: Double = 0.0,
         val worstDayDateIst: String? = null,
         val worstDayPnl: Double = 0.0,
+        val highestProfitableDayDateIst: String? = null,
+        val highestProfitableDayPnl: Double = 0.0,
         val averageTradesPerDay: Double = 0.0,
         val averageDailyPnl: Double = 0.0,
+        val averageDailyR: Double = 0.0,
         val rulesFollowedPercent: Double = 0.0,
         val maxDrawdownDollar: Double = 0.0,
         val maxDrawdownPercent: Double = 0.0,
@@ -227,6 +233,7 @@ object AnalyticsEngine {
         val dateIst: String,
         val dayOfMonth: Int,
         val netPnl: Double,
+        val netR: Double = 0.0,
         val totalTrades: Int,
         val wins: Int,
         val losses: Int,
@@ -239,6 +246,7 @@ object AnalyticsEngine {
         val yearMonth: String,
         val displayName: String,
         val netPnl: Double,
+        val netR: Double = 0.0,
         val totalTrades: Int,
         val wins: Int,
         val losses: Int,
@@ -291,15 +299,24 @@ object AnalyticsEngine {
         nowEpochMillis: Long = IstTimeEngine.nowEpochMillis(),
     ): List<Trade> {
         val todayIst = IstTimeEngine.fromEpochMillis(nowEpochMillis).dateString
+        val yesterdayIst = IstTimeEngine.addDaysToIstDate(todayIst, -1)
+        val thisMonthStart = "${todayIst.take(7)}-01"
+        val prevMonthBounds = previousMonthBoundsIst(todayIst)
         val startDateBound: String? = when (criteria.dateRange) {
             DateRangeFilter.ALL_TIME -> null
             DateRangeFilter.TODAY -> todayIst
+            DateRangeFilter.YESTERDAY -> yesterdayIst
             DateRangeFilter.LAST_7_DAYS -> IstTimeEngine.addDaysToIstDate(todayIst, -6)
             DateRangeFilter.LAST_30_DAYS -> IstTimeEngine.addDaysToIstDate(todayIst, -29)
+            DateRangeFilter.THIS_MONTH -> thisMonthStart
+            DateRangeFilter.PREVIOUS_MONTH -> prevMonthBounds.first
             DateRangeFilter.LAST_90_DAYS -> IstTimeEngine.addDaysToIstDate(todayIst, -89)
             DateRangeFilter.CUSTOM -> criteria.customStartDateIst.takeIf { it.length == 10 }
         }
         val endDateBound: String? = when (criteria.dateRange) {
+            DateRangeFilter.TODAY -> todayIst
+            DateRangeFilter.YESTERDAY -> yesterdayIst
+            DateRangeFilter.PREVIOUS_MONTH -> prevMonthBounds.second
             DateRangeFilter.CUSTOM -> criteria.customEndDateIst.takeIf { it.length == 10 }
             else -> null
         }
@@ -372,6 +389,34 @@ object AnalyticsEngine {
                 .thenBy { it.exitEpochMillis }
                 .thenBy { it.tradeCode }
         )
+
+    fun sortTrades(trades: List<Trade>, option: TradeSortOption): List<Trade> = when (option) {
+        TradeSortOption.NEWEST -> trades.sortedWith(
+            compareByDescending<Trade> { it.entryEpochMillis }.thenByDescending { it.tradeCode }
+        )
+        TradeSortOption.OLDEST -> sortChronologically(trades)
+        TradeSortOption.HIGHEST_PNL -> trades.sortedWith(
+            compareByDescending<Trade> { it.actualPnl }.thenByDescending { it.entryEpochMillis }
+        )
+        TradeSortOption.LOWEST_PNL -> trades.sortedWith(
+            compareBy<Trade> { it.actualPnl }.thenByDescending { it.entryEpochMillis }
+        )
+        TradeSortOption.HIGHEST_R -> trades.sortedWith(
+            compareByDescending<Trade> { it.rMultiple }.thenByDescending { it.entryEpochMillis }
+        )
+    }
+
+    private fun previousMonthBoundsIst(todayIst: String): Pair<String, String> {
+        val parts = todayIst.split("-")
+        val year = parts.getOrNull(0)?.toIntOrNull() ?: 2026
+        val month = parts.getOrNull(1)?.toIntOrNull() ?: 1
+        val prevYear = if (month == 1) year - 1 else year
+        val prevMonth = if (month == 1) 12 else month - 1
+        val daysInPrevMonth = IstTimeEngine.daysInMonth(prevYear, prevMonth)
+        val start = String.format(Locale.US, "%04d-%02d-01", prevYear, prevMonth)
+        val end = String.format(Locale.US, "%04d-%02d-%02d", prevYear, prevMonth, daysInPrevMonth)
+        return start to end
+    }
 
     private fun effectiveEntryDateIst(trade: Trade): String =
         if (trade.entryEpochMillis > 0L) {
@@ -465,7 +510,9 @@ object AnalyticsEngine {
         val tradingDaysCount = calendar.dayMap.size
         val avgTradesPerDay = if (tradingDaysCount > 0) total.toDouble() / tradingDaysCount else 0.0
         val avgDailyPnl = if (tradingDaysCount > 0) netProfit / tradingDaysCount else 0.0
+        val avgDailyR = if (tradingDaysCount > 0) totalR / tradingDaysCount else 0.0
         val rulesFollowedPct = (chronological.count { it.ruleFollowed }.toDouble() / total) * 100.0
+        val highestProfitableDay = calendar.dayMap.values.filter { it.netPnl > 0.0 }.maxByOrNull { it.netPnl }
 
         return DashboardMetrics(
             totalTrades = total,
@@ -473,6 +520,7 @@ object AnalyticsEngine {
             losingTrades = losses,
             breakevenTrades = breakevens,
             resolvedDenominator = denom,
+            hasResolvedWinLoss = denom > 0,
             denominatorLabel = denomLabel,
             winRate = winRate,
             lossRate = lossRate,
@@ -483,6 +531,7 @@ object AnalyticsEngine {
             profitFactorInfinite = pfInfinite,
             averageWin = avgWin,
             averageLoss = avgLoss,
+            totalRealizedR = totalR,
             averageRMultiple = avgR,
             averageWinningR = avgWinningR,
             averageLosingR = avgLosingR,
@@ -497,8 +546,11 @@ object AnalyticsEngine {
             bestDayPnl = calendar.bestDay?.netPnl ?: 0.0,
             worstDayDateIst = calendar.worstDay?.dateIst,
             worstDayPnl = calendar.worstDay?.netPnl ?: 0.0,
+            highestProfitableDayDateIst = highestProfitableDay?.dateIst,
+            highestProfitableDayPnl = highestProfitableDay?.netPnl ?: 0.0,
             averageTradesPerDay = avgTradesPerDay,
             averageDailyPnl = avgDailyPnl,
+            averageDailyR = avgDailyR,
             rulesFollowedPercent = rulesFollowedPct,
             maxDrawdownDollar = drawdown.maxDrawdownDollar,
             maxDrawdownPercent = drawdown.maxDrawdownPercent,
@@ -1035,6 +1087,7 @@ object AnalyticsEngine {
                 dateIst = dateIst,
                 dayOfMonth = dom,
                 netPnl = list.sumOf { it.actualPnl },
+                netR = list.sumOf { it.rMultiple },
                 totalTrades = list.size,
                 wins = wins,
                 losses = losses,
@@ -1056,6 +1109,7 @@ object AnalyticsEngine {
                 yearMonth = ym,
                 displayName = IstTimeEngine.monthDisplayName(ym),
                 netPnl = list.sumOf { it.actualPnl },
+                netR = list.sumOf { it.rMultiple },
                 totalTrades = list.size,
                 wins = wins,
                 losses = losses,
@@ -1141,6 +1195,9 @@ object AnalyticsEngine {
         val safe = if (value.isNaN() || value.isInfinite()) 0.0 else value
         return String.format(Locale.US, "%.${decimals}f%%", safe)
     }
+
+    fun formatWinRate(value: Double, resolvedDenominator: Int, decimals: Int = 1): String =
+        if (resolvedDenominator <= 0) "N/A" else formatPercent(value, decimals)
 
     fun formatR(value: Double, showSign: Boolean = true): String {
         val safe = if (value.isNaN() || value.isInfinite()) 0.0 else value

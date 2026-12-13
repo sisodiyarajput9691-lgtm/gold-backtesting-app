@@ -1,28 +1,40 @@
 package com.example.data
 
 import android.content.Context
+import com.example.analytics.PartialExitEngine
 import com.example.data.local.GoldEdgeDatabase
 import com.example.data.local.StrategyDao
 import com.example.data.local.StrategyEntity
 import com.example.data.local.TradeDao
 import com.example.data.local.TradeEntity
+import com.example.data.local.TradeExitDao
+import com.example.data.local.TradeExitEntity
+import com.example.data.local.TradeScreenshotDao
+import com.example.data.local.TradeScreenshotEntity
 import com.example.data.local.UserSettingsDao
 import com.example.data.local.UserSettingsEntity
 import com.example.model.Strategy
 import com.example.model.Trade
+import com.example.model.TradeExit
+import com.example.model.TradeScreenshot
 import com.example.model.UserSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import java.util.UUID
 
 class GoldEdgeRepository(
     private val tradeDao: TradeDao,
+    private val tradeExitDao: TradeExitDao,
+    private val tradeScreenshotDao: TradeScreenshotDao,
     private val strategyDao: StrategyDao,
     private val userSettingsDao: UserSettingsDao,
 ) {
     constructor(database: GoldEdgeDatabase) : this(
         tradeDao = database.tradeDao(),
+        tradeExitDao = database.tradeExitDao(),
+        tradeScreenshotDao = database.tradeScreenshotDao(),
         strategyDao = database.strategyDao(),
         userSettingsDao = database.userSettingsDao(),
     )
@@ -31,8 +43,20 @@ class GoldEdgeRepository(
 
     // --- Reactive Room Observations ---
 
-    fun observeTrades(): Flow<List<Trade>> =
-        tradeDao.observeAllTrades().map { entities -> entities.map { it.toDomain() } }
+    fun observeTrades(): Flow<List<Trade>> = combine(
+        tradeDao.observeAllTrades(),
+        tradeExitDao.observeAllExits(),
+        tradeScreenshotDao.observeAllScreenshots(),
+    ) { tradeEntities, exitEntities, screenshotEntities ->
+        val exitsByTrade = exitEntities.groupBy { it.tradeId }
+        val shotsByTrade = screenshotEntities.groupBy { it.tradeId }
+        tradeEntities.map { entity ->
+            entity.toDomain(
+                exits = exitsByTrade[entity.id].orEmpty().map { it.toDomain() },
+                screenshots = shotsByTrade[entity.id].orEmpty().map { it.toDomain() },
+            )
+        }
+    }
 
     fun observeStrategies(): Flow<List<Strategy>> =
         strategyDao.observeAllStrategies().map { entities -> entities.map { it.toDomain() } }
@@ -40,19 +64,27 @@ class GoldEdgeRepository(
     fun observeSettings(): Flow<UserSettings> =
         userSettingsDao.observeSettings().map { entity -> entity?.toDomain() ?: UserSettings() }
 
-    // --- Trades CRUD ---
+    // --- Trades CRUD (with Partial Exits & Screenshots) ---
 
     suspend fun addTrade(trade: Trade): Result<String> = runCatchingRoom {
         val now = System.currentTimeMillis()
         val id = trade.id.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
         val createdAt = trade.createdAtMillis.takeIf { it > 0L } ?: now
+        val normalizedTrade = normalizeTradeWithExits(trade.copy(id = id))
+
         tradeDao.upsertTrade(
             TradeEntity.fromDomain(
-                trade = trade,
+                trade = normalizedTrade,
                 resolvedId = id,
                 createdAt = createdAt,
                 updatedAt = now,
             )
+        )
+        persistChildCollections(
+            tradeId = id,
+            exits = normalizedTrade.exits,
+            screenshots = normalizedTrade.screenshots,
+            now = now,
         )
         id
     }
@@ -61,35 +93,135 @@ class GoldEdgeRepository(
         val now = System.currentTimeMillis()
         val existing = tradeDao.getTradeById(tradeId)
         val createdAt = existing?.createdAtMillis ?: trade.createdAtMillis.takeIf { it > 0L } ?: now
+        val normalizedTrade = normalizeTradeWithExits(trade.copy(id = tradeId))
+
         tradeDao.upsertTrade(
             TradeEntity.fromDomain(
-                trade = trade,
+                trade = normalizedTrade,
                 resolvedId = tradeId,
                 createdAt = createdAt,
                 updatedAt = now,
             )
         )
+        persistChildCollections(
+            tradeId = tradeId,
+            exits = normalizedTrade.exits,
+            screenshots = normalizedTrade.screenshots,
+            now = now,
+        )
     }
 
     suspend fun deleteTrade(tradeId: String): Result<Unit> = runCatchingRoom {
+        tradeExitDao.deleteExitsForTrade(tradeId)
+        tradeScreenshotDao.deleteScreenshotsForTrade(tradeId)
         tradeDao.deleteTradeById(tradeId)
     }
 
     suspend fun batchImportTrades(trades: List<Trade>): Result<Int> = runCatchingRoom {
         if (trades.isEmpty()) return@runCatchingRoom 0
         val now = System.currentTimeMillis()
-        val entities = trades.mapIndexed { index, trade ->
-            val id = trade.id.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+        val entities = mutableListOf<TradeEntity>()
+        val allExits = mutableListOf<TradeExitEntity>()
+        val allShots = mutableListOf<TradeScreenshotEntity>()
+
+        trades.forEachIndexed { index, rawTrade ->
+            val id = rawTrade.id.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
             val ts = now + index
-            TradeEntity.fromDomain(
-                trade = trade,
-                resolvedId = id,
-                createdAt = trade.createdAtMillis.takeIf { it > 0L } ?: ts,
-                updatedAt = ts,
+            val normalized = normalizeTradeWithExits(rawTrade.copy(id = id))
+            entities.add(
+                TradeEntity.fromDomain(
+                    trade = normalized,
+                    resolvedId = id,
+                    createdAt = normalized.createdAtMillis.takeIf { it > 0L } ?: ts,
+                    updatedAt = ts,
+                )
             )
+            normalized.exits.forEachIndexed { eIdx, exit ->
+                val eId = exit.id.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+                allExits.add(TradeExitEntity.fromDomain(exit.copy(sequenceOrder = eIdx + 1), eId, id, ts))
+            }
+            normalized.screenshots.forEach { shot ->
+                val sId = shot.id.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+                allShots.add(TradeScreenshotEntity.fromDomain(shot, sId, id, ts))
+            }
         }
         tradeDao.upsertTrades(entities)
+        if (allExits.isNotEmpty()) tradeExitDao.upsertExits(allExits)
+        if (allShots.isNotEmpty()) tradeScreenshotDao.upsertScreenshots(allShots)
         entities.size
+    }
+
+    // --- Partial Exits Mutations ---
+
+    suspend fun replaceTradeExits(
+        trade: Trade,
+        exitInputs: List<PartialExitEngine.ExitInput>,
+    ): Result<Trade> = runCatchingRoom {
+        val updated = PartialExitEngine.applyExitsToTrade(trade, exitInputs).getOrThrow()
+        val now = System.currentTimeMillis()
+        val existing = tradeDao.getTradeById(trade.id)
+        val createdAt = existing?.createdAtMillis ?: trade.createdAtMillis.takeIf { it > 0L } ?: now
+        tradeDao.upsertTrade(
+            TradeEntity.fromDomain(
+                trade = updated,
+                resolvedId = trade.id,
+                createdAt = createdAt,
+                updatedAt = now,
+            )
+        )
+        val exitEntities = updated.exits.mapIndexed { idx, ex ->
+            val exitId = ex.id.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+            TradeExitEntity.fromDomain(ex.copy(sequenceOrder = idx + 1), exitId, trade.id, now)
+        }
+        tradeExitDao.replaceExitsForTrade(trade.id, exitEntities)
+        updated.copy(exits = exitEntities.map { it.toDomain() }, updatedAtMillis = now)
+    }
+
+    // --- Multi-Screenshot Attachments ---
+
+    suspend fun attachScreenshotsToTrade(
+        tradeId: String,
+        newScreenshots: List<TradeScreenshot>,
+    ): Result<Int> = runCatchingRoom {
+        if (newScreenshots.isEmpty()) return@runCatchingRoom 0
+        val now = System.currentTimeMillis()
+        val existing = tradeScreenshotDao.getScreenshotsForTrade(tradeId)
+        val existingHashes = existing.map { it.sha256Hash }.filter { it.isNotBlank() }.toSet()
+        val existingPaths = existing.map { it.localPath }.toSet()
+
+        val uniqueToInsert = newScreenshots.filter { shot ->
+            shot.localPath.isNotBlank() &&
+                shot.localPath !in existingPaths &&
+                (shot.sha256Hash.isBlank() || shot.sha256Hash !in existingHashes)
+        }
+        if (uniqueToInsert.isEmpty()) return@runCatchingRoom 0
+
+        val entities = uniqueToInsert.map { shot ->
+            val sId = shot.id.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+            TradeScreenshotEntity.fromDomain(shot, sId, tradeId, now)
+        }
+        tradeScreenshotDao.upsertScreenshots(entities)
+
+        // Update primary screenshotUri if trade had none
+        val tradeEntity = tradeDao.getTradeById(tradeId)
+        if (tradeEntity != null && tradeEntity.screenshotUri.isNullOrBlank()) {
+            tradeDao.upsertTrade(
+                tradeEntity.copy(
+                    screenshotUri = entities.first().localPath,
+                    updatedAtMillis = now,
+                )
+            )
+        }
+        entities.size
+    }
+
+    suspend fun removeScreenshot(screenshotId: String): Result<Unit> = runCatchingRoom {
+        tradeScreenshotDao.deleteScreenshotById(screenshotId)
+    }
+
+    suspend fun findExistingTradeIdByScreenshotHash(sha256Hash: String): String? {
+        if (sha256Hash.isBlank()) return null
+        return tradeScreenshotDao.findByHash(sha256Hash)?.tradeId
     }
 
     // --- Strategies CRUD ---
@@ -141,6 +273,44 @@ class GoldEdgeRepository(
                 updatedAt = now,
             )
         )
+    }
+
+    private fun normalizeTradeWithExits(trade: Trade): Trade {
+        if (trade.exits.isEmpty()) return trade
+        val inputs = trade.exits.sortedBy { it.sequenceOrder }.map { ex ->
+            PartialExitEngine.ExitInput(
+                id = ex.id,
+                closedVolume = ex.closedVolume,
+                exitPrice = ex.exitPrice,
+                exitEpochMillis = ex.exitEpochMillis,
+                exitDateIst = ex.exitDateIst,
+                exitTimeIst = ex.exitTimeIst,
+                explicitIndividualR = ex.individualExitR,
+                explicitRealizedPnl = ex.realizedPnl,
+                exitReason = ex.exitReason,
+                auditNote = ex.auditNote,
+            )
+        }
+        return PartialExitEngine.applyExitsToTrade(trade, inputs).getOrElse { trade }
+    }
+
+    private suspend fun persistChildCollections(
+        tradeId: String,
+        exits: List<TradeExit>,
+        screenshots: List<TradeScreenshot>,
+        now: Long,
+    ) {
+        val exitEntities = exits.mapIndexed { idx, ex ->
+            val eId = ex.id.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+            TradeExitEntity.fromDomain(ex.copy(sequenceOrder = idx + 1), eId, tradeId, now)
+        }
+        tradeExitDao.replaceExitsForTrade(tradeId, exitEntities)
+
+        val shotEntities = screenshots.map { shot ->
+            val sId = shot.id.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+            TradeScreenshotEntity.fromDomain(shot, sId, tradeId, now)
+        }
+        tradeScreenshotDao.replaceScreenshotsForTrade(tradeId, shotEntities)
     }
 
     private inline fun <T> runCatchingRoom(block: () -> T): Result<T> = try {

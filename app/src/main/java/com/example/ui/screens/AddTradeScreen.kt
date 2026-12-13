@@ -94,9 +94,11 @@ fun AddTradeScreen(
     var instrument by remember(editingTrade) { mutableStateOf(editingTrade?.instrument ?: settings.defaultInstrument) }
     var selectedStrategyId by remember(editingTrade) { mutableStateOf(editingTrade?.strategyId ?: strategies.firstOrNull()?.id.orEmpty()) }
     var strategyName by remember(editingTrade) {
-        mutableStateOf(editingTrade?.strategyName ?: strategies.firstOrNull()?.name ?: "XAUUSD Breakout")
+        mutableStateOf(editingTrade?.strategyName ?: strategies.firstOrNull()?.name ?: "Trader Casa")
     }
     var setupName by remember(editingTrade) { mutableStateOf(editingTrade?.setupName ?: "") }
+    var timeframe by remember(editingTrade) { mutableStateOf(editingTrade?.timeframe ?: "M15") }
+    var initialPositionSize by remember(editingTrade) { mutableStateOf((editingTrade?.initialPositionSize ?: 1.0).toString()) }
     var direction by remember(editingTrade) { mutableStateOf(editingTrade?.directionEnum() ?: TradeDirection.BUY) }
     var status by remember(editingTrade) { mutableStateOf(editingTrade?.statusEnum() ?: TradeStatus.WIN) }
 
@@ -160,6 +162,9 @@ fun AddTradeScreen(
     var entryReason by remember(editingTrade) { mutableStateOf(editingTrade?.entryReason ?: "") }
     var exitReason by remember(editingTrade) { mutableStateOf(editingTrade?.exitReason ?: "") }
     var notes by remember(editingTrade) { mutableStateOf(editingTrade?.notes ?: "") }
+    var mistakes by remember(editingTrade) { mutableStateOf(editingTrade?.mistakes ?: "") }
+    var tradeQuality by remember(editingTrade) { mutableStateOf(editingTrade?.tradeQuality ?: "A") }
+    var emotionalState by remember(editingTrade) { mutableStateOf(editingTrade?.emotionalState ?: "Calm") }
     var ruleFollowed by remember(editingTrade) { mutableStateOf(editingTrade?.ruleFollowed ?: true) }
     var tagsText by remember(editingTrade) { mutableStateOf(editingTrade?.tags?.joinToString(", ") ?: "") }
     var screenshotUri by remember(editingTrade) { mutableStateOf(editingTrade?.screenshotUri) }
@@ -287,6 +292,13 @@ fun AddTradeScreen(
         val overnight = IstTimeEngine.isOvernightIst(eIst.epochMillis, xIst.epochMillis)
         val parsedTags = tagsText.split(",").map { it.trim() }.filter { it.isNotBlank() }.take(15)
 
+        val initVol = initialPositionSize.toDoubleOrNull()?.coerceAtLeast(0.0001) ?: 1.0
+        val lifecycle = when {
+            editingTrade != null && editingTrade.exits.isNotEmpty() -> editingTrade.lifecycleStatus
+            status == TradeStatus.BREAKEVEN -> com.example.model.TradeLifecycleStatus.BREAK_EVEN.name
+            else -> com.example.model.TradeLifecycleStatus.CLOSED.name
+        }
+
         return Trade(
             id = editingTrade?.id.orEmpty(),
             tradeCode = tradeCode.trim().ifBlank { nextTradeCode },
@@ -294,8 +306,10 @@ fun AddTradeScreen(
             strategyId = selectedStrategyId,
             strategyName = strategyName.trim(),
             setupName = setupName.trim(),
+            timeframe = timeframe.trim().ifBlank { "M15" },
             direction = direction.name,
             status = status.name,
+            lifecycleStatus = lifecycle,
             entryEpochMillis = eIst.epochMillis,
             exitEpochMillis = xIst.epochMillis,
             entryDateIst = eIst.dateString,
@@ -308,6 +322,7 @@ fun AddTradeScreen(
             exitPrice = xp,
             stopLoss = stopLoss.toDoubleOrNull(),
             takeProfit = takeProfit.toDoubleOrNull(),
+            initialPositionSize = initVol,
             mfe = mfe.toDoubleOrNull(),
             mae = mae.toDoubleOrNull(),
             riskAmount = riskAmt,
@@ -321,9 +336,14 @@ fun AddTradeScreen(
             entryReason = entryReason.trim(),
             exitReason = exitReason.trim(),
             notes = notes.trim(),
+            mistakes = mistakes.trim(),
+            tradeQuality = tradeQuality,
+            emotionalState = emotionalState,
             ruleFollowed = ruleFollowed,
             screenshotUri = screenshotUri,
             tags = parsedTags,
+            exits = editingTrade?.exits.orEmpty(),
+            screenshots = editingTrade?.screenshots.orEmpty(),
         )
     }
 
@@ -418,11 +438,27 @@ fun AddTradeScreen(
                 }
             }
             Spacer(Modifier.height(10.dp))
-            OutlinedTextField(
-                value = setupName,
-                onValueChange = { setupName = it },
-                label = { Text("Setup Name (e.g., Asia Sweep + FVG)") },
-                singleLine = true,
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = setupName,
+                    onValueChange = { setupName = it },
+                    label = { Text("Setup Name") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = timeframe,
+                    onValueChange = { timeframe = it.uppercase(Locale.US) },
+                    label = { Text("Timeframe") },
+                    singleLine = true,
+                    modifier = Modifier.width(104.dp),
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            DecimalField(
+                label = "Initial Position Size (e.g., 1.0 lot)",
+                value = initialPositionSize,
+                onValueChange = { initialPositionSize = it },
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(12.dp))
@@ -725,6 +761,31 @@ fun AddTradeScreen(
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 2,
             )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = mistakes,
+                onValueChange = { mistakes = it },
+                label = { Text("Mistakes / Lessons Learned") },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 1,
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = tradeQuality,
+                    onValueChange = { tradeQuality = it },
+                    label = { Text("Quality (A+/A/B/C)") },
+                    singleLine = true,
+                    modifier = Modifier.weight(0.45f),
+                )
+                OutlinedTextField(
+                    value = emotionalState,
+                    onValueChange = { emotionalState = it },
+                    label = { Text("Emotional State") },
+                    singleLine = true,
+                    modifier = Modifier.weight(0.55f),
+                )
+            }
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = tagsText,

@@ -307,4 +307,128 @@ class GoldEdgeAnalyticsTest {
         val nySession = snap.sessionAnalysis.sessions.first { it.sessionCode == "NEW_YORK" }
         assertEquals("05:30 PM – 03:00 AM IST", nySession.windowIstLabel)
     }
+
+    @Test
+    fun `v2_1 win rate N_A guard, IST date filters, trade sorting, calendar netR, and JSON v2 backup round-trip`() {
+        // Default UserSettings uses EXCLUDE_BREAKEVEN
+        val defaultSettings = UserSettings()
+        assertEquals(WinRateDenominatorMode.EXCLUDE_BREAKEVEN, defaultSettings.winRateDenominatorEnum())
+
+        // Single breakeven trade => 0 resolved wins/losses => Win Rate displays N/A
+        val onlyBe = listOf(
+            makeTrade("BE-1", TradeStatus.BREAKEVEN, "2026-12-10", "14:00:00", "2026-12-10", "15:00:00", 0.0, 0.0)
+        )
+        val beSnap = AnalyticsEngine.computeFullAnalytics(onlyBe, defaultSettings)
+        assertEquals(1, beSnap.dashboard.totalTrades)
+        assertEquals(0, beSnap.dashboard.winningTrades)
+        assertEquals(0, beSnap.dashboard.losingTrades)
+        assertEquals(1, beSnap.dashboard.breakevenTrades)
+        assertFalse(beSnap.dashboard.hasResolvedWinLoss)
+        assertEquals("N/A", AnalyticsEngine.formatWinRate(beSnap.dashboard.winRate, beSnap.dashboard.resolvedDenominator))
+
+        // IST date filters: TODAY, YESTERDAY, THIS_MONTH, PREVIOUS_MONTH
+        val nowIst = IstTimeEngine.parseIstDateTime("2026-12-12", "18:00:00")!!.epochMillis
+        val multiMonthTrades = listOf(
+            makeTrade("NOV-1", TradeStatus.WIN, "2026-11-20", "13:00:00", "2026-11-20", "14:00:00", 150.0, 1.5),
+            makeTrade("DEC-1", TradeStatus.LOSS, "2026-12-03", "13:00:00", "2026-12-03", "14:00:00", -100.0, -1.0),
+            makeTrade("YEST-1", TradeStatus.WIN, "2026-12-11", "13:00:00", "2026-12-11", "14:00:00", 300.0, 3.0),
+            makeTrade("TODAY-1", TradeStatus.WIN, "2026-12-12", "13:00:00", "2026-12-12", "14:00:00", 50.0, 0.5),
+        )
+        assertEquals(
+            listOf("TODAY-1"),
+            AnalyticsEngine.filterTrades(
+                multiMonthTrades,
+                AnalyticsEngine.FilterCriteria(dateRange = com.example.model.DateRangeFilter.TODAY),
+                nowIst,
+            ).map { it.tradeCode }
+        )
+        assertEquals(
+            listOf("YEST-1"),
+            AnalyticsEngine.filterTrades(
+                multiMonthTrades,
+                AnalyticsEngine.FilterCriteria(dateRange = com.example.model.DateRangeFilter.YESTERDAY),
+                nowIst,
+            ).map { it.tradeCode }
+        )
+        assertEquals(
+            listOf("DEC-1", "YEST-1", "TODAY-1"),
+            AnalyticsEngine.filterTrades(
+                multiMonthTrades,
+                AnalyticsEngine.FilterCriteria(dateRange = com.example.model.DateRangeFilter.THIS_MONTH),
+                nowIst,
+            ).map { it.tradeCode }
+        )
+        assertEquals(
+            listOf("NOV-1"),
+            AnalyticsEngine.filterTrades(
+                multiMonthTrades,
+                AnalyticsEngine.FilterCriteria(dateRange = com.example.model.DateRangeFilter.PREVIOUS_MONTH),
+                nowIst,
+            ).map { it.tradeCode }
+        )
+
+        // Sorting options
+        assertEquals(
+            "YEST-1",
+            AnalyticsEngine.sortTrades(multiMonthTrades, com.example.model.TradeSortOption.HIGHEST_PNL).first().tradeCode
+        )
+        assertEquals(
+            "DEC-1",
+            AnalyticsEngine.sortTrades(multiMonthTrades, com.example.model.TradeSortOption.LOWEST_PNL).first().tradeCode
+        )
+        assertEquals(
+            "YEST-1",
+            AnalyticsEngine.sortTrades(multiMonthTrades, com.example.model.TradeSortOption.HIGHEST_R).first().tradeCode
+        )
+
+        // Total realized R & calendar netR
+        val fullSnap = AnalyticsEngine.computeFullAnalytics(multiMonthTrades, defaultSettings)
+        assertEquals(4.0, fullSnap.dashboard.totalRealizedR, 0.01) // 1.5 - 1.0 + 3.0 + 0.5
+        val dec11 = fullSnap.calendarReport.dayMap["2026-12-11"]
+        assertNotNull(dec11)
+        assertEquals(3.0, dec11!!.netR, 0.01)
+
+        // JSON v2 backup round-trip preserves exits, screenshots, timeframe, mistakes, strategy exitRules
+        val richTrade = multiMonthTrades.first().copy(
+            timeframe = "M5",
+            mistakes = "Moved SL early",
+            tradeQuality = "A+",
+            emotionalState = "Focused",
+            exits = listOf(
+                com.example.model.TradeExit(
+                    id = "ex1",
+                    tradeId = "NOV-1",
+                    sequenceOrder = 1,
+                    closedVolume = 0.5,
+                    closedFraction = 0.5,
+                    exitPrice = 2660.0,
+                    individualExitR = 1.0,
+                    weightedRContribution = 0.5,
+                    realizedPnl = 50.0,
+                    exitReason = "TP1",
+                ),
+            ),
+            screenshots = listOf(
+                com.example.model.TradeScreenshot(
+                    id = "sh1",
+                    tradeId = "NOV-1",
+                    localPath = "/private/nov1.png",
+                    stage = com.example.model.ScreenshotStage.ENTRY.name,
+                    sha256Hash = "abc123",
+                ),
+            ),
+        )
+        val strat = Strategy(name = "Trader Casa", exitRules = "50% at 1R", notes = "London only")
+        val json = CsvBackupManager.exportFullBackupJson(listOf(richTrade), listOf(strat), defaultSettings)
+        val restored = CsvBackupManager.parseBackupJsonForPreview(json, emptyList())
+        assertNull(restored.error)
+        val restoredTrade = restored.trades.first()
+        assertEquals("M5", restoredTrade.timeframe)
+        assertEquals("Moved SL early", restoredTrade.mistakes)
+        assertEquals(1, restoredTrade.exits.size)
+        assertEquals(1, restoredTrade.screenshots.size)
+        assertEquals("abc123", restoredTrade.screenshots.first().sha256Hash)
+        assertEquals("50% at 1R", restored.strategies.first().exitRules)
+    }
 }
+

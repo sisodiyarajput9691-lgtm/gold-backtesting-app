@@ -64,11 +64,11 @@ jobs:
         run: |
           if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
             chmod +x gradlew
-            ./gradlew :app:testDebugUnitTest --tests "com.example.GoldEdgeAnalyticsTest" --tests "com.example.GoldEdgeRepositoryTest"
+            ./gradlew :app:testDebugUnitTest --tests "com.example.GoldEdgeAnalyticsTest" --tests "com.example.GoldEdgeRepositoryTest" --tests "com.example.PartialExitAndScreenshotTest"
             ./gradlew :app:assembleDebug
           else
             echo "Gradle wrapper files omitted in repo; using provisioned Gradle 9.3.1"
-            gradle :app:testDebugUnitTest --tests "com.example.GoldEdgeAnalyticsTest" --tests "com.example.GoldEdgeRepositoryTest"
+            gradle :app:testDebugUnitTest --tests "com.example.GoldEdgeAnalyticsTest" --tests "com.example.GoldEdgeRepositoryTest" --tests "com.example.PartialExitAndScreenshotTest"
             gradle :app:assembleDebug
           fi
 
