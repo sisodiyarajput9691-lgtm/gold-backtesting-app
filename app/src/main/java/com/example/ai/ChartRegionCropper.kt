@@ -10,16 +10,19 @@ import kotlin.math.roundToInt
 /**
  * Pure-Kotlin & Android chart-region preprocessor for Multi-Stage Gemini Vision Analysis.
  *
- * Preserves high original resolution (up to 2400px on the longest edge — safely under the 20 MB
- * inline limit) and generates targeted TradingView / MT5 region crops for Pass 2 zoom retry:
- * - TOP_TOOLBAR: Symbol, feed, timeframe (M1/M5/M15/H1), OHLC status bar
- * - RIGHT_PRICE_SCALE: Colored Entry / SL / TP / Exit price tags on the right axis
- * - BOTTOM_TIME_AXIS: Date/time axis labels, cursor timestamp, chart timezone label (UTC/IST)
- * - CENTER_POSITION_TOOL: TradingView Long/Short Position tool green/red zones, R:R & Qty overlay
+ * Performance-optimized for Android 15 & mid-range devices (Vivo T2x 5G):
+ * - Original screenshot files on disk are NEVER modified or compressed (100% preserved for viewer).
+ * - For Gemini Pass 1 upload, decodes with power-of-2 `inSampleSize` + `RGB_565` (50% lower RAM)
+ *   targeting [OPTIMAL_PASS1_DIMENSION_PX] (1600px) — ~55% fewer pixels than 2400px while keeping
+ *   TradingView price tags & timestamps razor sharp.
+ * - For Pass 2 targeted zoom retry, caps each crop to [MAX_CROP_DIMENSION_PX] (1280px) and
+ *   generates only the specific missing/uncertain chart regions (max 2 crops per screenshot).
  */
 object ChartRegionCropper {
 
     const val MAX_HIGH_RES_DIMENSION_PX = 2400
+    const val OPTIMAL_PASS1_DIMENSION_PX = 1600
+    const val MAX_CROP_DIMENSION_PX = 1280
     const val MAX_IMAGE_FILE_BYTES = 15L * 1024L * 1024L
 
     enum class ChartRegionType(val label: String) {
@@ -69,9 +72,51 @@ object ChartRegionCropper {
     }
 
     /**
-     * Loads a validated high-resolution bitmap without aggressively crushing TradingView price text.
+     * Pure-Kotlin calculation of optimal power-of-2 sample size and scaled target dimensions
+     * so we never allocate unnecessary oversized bitmaps on mid-range RAM.
      */
-    fun loadHighResolutionBitmap(localPath: String, maxDimensionPx: Int = MAX_HIGH_RES_DIMENSION_PX): Bitmap {
+    fun computeDecodePlan(
+        srcWidth: Int,
+        srcHeight: Int,
+        maxDimensionPx: Int = OPTIMAL_PASS1_DIMENSION_PX,
+    ): DecodePlan {
+        if (srcWidth <= 0 || srcHeight <= 0) {
+            return DecodePlan(sampleSize = 1, targetWidth = 0, targetHeight = 0)
+        }
+        val maxSide = max(srcWidth, srcHeight)
+        var sampleSize = 1
+        while (maxSide / (sampleSize * 2) >= maxDimensionPx) {
+            sampleSize *= 2
+        }
+        val sampledW = max(1, srcWidth / sampleSize)
+        val sampledH = max(1, srcHeight / sampleSize)
+        val sampledMax = max(sampledW, sampledH)
+        return if (sampledMax <= maxDimensionPx) {
+            DecodePlan(sampleSize = sampleSize, targetWidth = sampledW, targetHeight = sampledH)
+        } else {
+            val scale = maxDimensionPx.toFloat() / sampledMax.toFloat()
+            DecodePlan(
+                sampleSize = sampleSize,
+                targetWidth = max(1, (sampledW * scale).roundToInt()),
+                targetHeight = max(1, (sampledH * scale).roundToInt()),
+            )
+        }
+    }
+
+    data class DecodePlan(
+        val sampleSize: Int,
+        val targetWidth: Int,
+        val targetHeight: Int,
+    )
+
+    /**
+     * Loads a validated, memory-efficient bitmap using RGB_565 (50% less RAM on mid-range phones)
+     * sized cleanly for Gemini Vision without crushing TradingView price text.
+     */
+    fun loadHighResolutionBitmap(
+        localPath: String,
+        maxDimensionPx: Int = OPTIMAL_PASS1_DIMENSION_PX,
+    ): Bitmap {
         val file = File(localPath)
         if (!file.exists() || !file.isFile) {
             throw IllegalArgumentException("Screenshot image file is missing or unreadable.")
@@ -91,15 +136,10 @@ object ChartRegionCropper {
             throw IllegalArgumentException("Unsupported image format — could not decode screenshot dimensions.")
         }
 
-        val maxSide = max(bounds.outWidth, bounds.outHeight)
-        var sampleSize = 1
-        while (maxSide / (sampleSize * 2) >= maxDimensionPx) {
-            sampleSize *= 2
-        }
-
+        val plan = computeDecodePlan(bounds.outWidth, bounds.outHeight, maxDimensionPx)
         val decodeOpts = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize
-            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inSampleSize = plan.sampleSize
+            inPreferredConfig = Bitmap.Config.RGB_565
         }
         val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
             ?: throw IllegalArgumentException("Failed to decode screenshot bitmap.")
@@ -120,10 +160,14 @@ object ChartRegionCropper {
     }
 
     /**
-     * Produces cropped high-res region bitmaps for Pass 2 targeted zoom inspection.
-     * Caller MUST recycle returned bitmaps when finished.
+     * Produces bounded targeted region bitmaps for Pass 2 zoom inspection.
+     * Caller MUST recycle returned bitmaps in a `finally` block.
      */
-    fun createRegionCrops(fullBitmap: Bitmap, regions: List<ChartRegionType> = ChartRegionType.entries): List<RegionCrop> {
+    fun createRegionCrops(
+        fullBitmap: Bitmap,
+        regions: List<ChartRegionType> = ChartRegionType.entries,
+        maxCropDimensionPx: Int = MAX_CROP_DIMENSION_PX,
+    ): List<RegionCrop> {
         val boxes = computeTradingViewRegions(fullBitmap.width, fullBitmap.height)
             .filter { it.type in regions }
         val crops = mutableListOf<RegionCrop>()
@@ -132,7 +176,21 @@ object ChartRegionCropper {
             val safeH = min(box.height, fullBitmap.height - box.top)
             if (safeW > 16 && safeH > 16) {
                 val cropped = Bitmap.createBitmap(fullBitmap, box.left, box.top, safeW, safeH)
-                crops.add(RegionCrop(box.type, cropped))
+                val cropMax = max(cropped.width, cropped.height)
+                val bounded = if (cropMax > maxCropDimensionPx) {
+                    val scale = maxCropDimensionPx.toFloat() / cropMax.toFloat()
+                    val scaled = Bitmap.createScaledBitmap(
+                        cropped,
+                        max(1, (cropped.width * scale).roundToInt()),
+                        max(1, (cropped.height * scale).roundToInt()),
+                        true,
+                    )
+                    if (scaled !== cropped) cropped.recycle()
+                    scaled
+                } else {
+                    cropped
+                }
+                crops.add(RegionCrop(box.type, bounded))
             }
         }
         return crops

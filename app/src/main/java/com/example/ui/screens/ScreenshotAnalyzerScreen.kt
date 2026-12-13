@@ -45,13 +45,18 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -85,8 +90,9 @@ fun ScreenshotAnalyzerScreen(
     isAnalyzing: Boolean,
     analysisPhase: AiAnalysisPhase,
     appCheckDiag: AppCheckDiagnostics,
-    onAnalyzeScreenshots: (List<Pair<Uri, ScreenshotStage>>, String?) -> Unit,
+    onAnalyzeScreenshots: (List<Pair<Uri, ScreenshotStage>>, String?, Boolean) -> Unit,
     onRetryAnalysis: () -> Unit,
+    onCancelAnalysis: () -> Unit = {},
     onContinueManually: () -> Unit,
     onOpenAppCheckSettings: () -> Unit,
     onResetPhase: () -> Unit,
@@ -98,6 +104,21 @@ fun ScreenshotAnalyzerScreen(
     var attachToExisting by remember { mutableStateOf(false) }
     var selectedExistingTrade by remember { mutableStateOf<Trade?>(null) }
     var showExistingTradeMenu by remember { mutableStateOf(false) }
+    var forceRescan by remember { mutableStateOf(false) }
+    var previewIndex by remember { mutableStateOf<Int?>(null) }
+    var elapsedSeconds by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(isAnalyzing) {
+        if (isAnalyzing) {
+            elapsedSeconds = 0
+            while (true) {
+                delay(1000L)
+                elapsedSeconds++
+            }
+        } else {
+            elapsedSeconds = 0
+        }
+    }
 
     val multiPhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 8)
@@ -171,7 +192,7 @@ fun ScreenshotAnalyzerScreen(
                         )
                     }
                     Text(
-                        text = "3-Stage High-Res Pipeline (2400px + Auto Crop-Zoom Retry + Geometry Cross-Validation) · Model: gemini-4-hydrogen (failover: gemini-3.5-flash-lite) · App Check: ${appCheckDiag.providerInstalled}. Unreadable fields remain MISSING — never fabricated.",
+                        text = "Optimized Vision Pipeline (1600px RGB_565 + SHA-256 Verified Cache + Max-2 Targeted Zoom Crops) · Model: gemini-4-hydrogen (failover: gemini-3.5-flash-lite) · App Check: ${appCheckDiag.providerInstalled}. Unreadable fields remain MISSING — never fabricated.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -264,10 +285,20 @@ fun ScreenshotAnalyzerScreen(
                         Text(
                             text = "Streaming structured JSON from ${analysisPhase.modelName}" +
                                 (analysisPhase.stageLabel.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: "") +
-                                " — reading chart price levels, timestamps, and order labels…",
+                                " · Elapsed: ${elapsedSeconds}s",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        OutlinedButton(
+                            onClick = onCancelAnalysis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("cancel_active_analysis_button"),
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Cancel Scan (${elapsedSeconds}s)")
+                        }
                     }
                 }
             }
@@ -490,7 +521,8 @@ fun ScreenshotAnalyzerScreen(
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier
                                             .size(64.dp)
-                                            .clip(RoundedCornerShape(8.dp)),
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { previewIndex = idx },
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
@@ -659,20 +691,47 @@ fun ScreenshotAnalyzerScreen(
             }
         }
 
+        // Verified Cache Bypass Option
+        if (selections.isNotEmpty() && !attachToExisting) {
+            TerminalCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Force Fresh Gemini Scan", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "Bypass SHA-256 verified extraction cache and re-run live Gemini Vision",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = forceRescan,
+                        enabled = !isAnalyzing,
+                        onCheckedChange = { forceRescan = it },
+                        modifier = Modifier.testTag("force_rescan_switch"),
+                    )
+                }
+            }
+        }
+
         // Primary Action Bar
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             OutlinedButton(
-                enabled = !isAnalyzing,
-                onClick = onCancel,
+                onClick = {
+                    if (isAnalyzing) onCancelAnalysis() else onCancel()
+                },
                 modifier = Modifier
                     .weight(0.35f)
                     .height(50.dp)
                     .testTag("analyzer_cancel_button"),
             ) {
-                Text("Cancel")
+                Text(if (isAnalyzing) "Stop" else "Cancel")
             }
             Button(
                 enabled = selections.isNotEmpty() && !isAnalyzing && (!attachToExisting || selectedExistingTrade != null),
@@ -688,6 +747,7 @@ fun ScreenshotAnalyzerScreen(
                         onAnalyzeScreenshots(
                             selections.map { it.uri to it.stage },
                             null,
+                            forceRescan,
                         )
                     }
                 },
@@ -707,7 +767,7 @@ fun ScreenshotAnalyzerScreen(
                         color = MaterialTheme.colorScheme.onPrimary,
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("Analyzing…")
+                    Text("Scanning (${elapsedSeconds}s)…")
                 } else {
                     Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
@@ -717,5 +777,22 @@ fun ScreenshotAnalyzerScreen(
         }
 
         Spacer(Modifier.height(16.dp))
+    }
+
+    val pIdx = previewIndex
+    if (pIdx != null && selections.isNotEmpty()) {
+        val viewerShots = selections.mapIndexed { idx, sel ->
+            com.example.model.TradeScreenshot(
+                id = "pending_$idx",
+                localPath = sel.uri.toString(),
+                stage = sel.stage.name,
+            )
+        }
+        com.example.ui.components.FullScreenScreenshotViewer(
+            screenshots = viewerShots,
+            initialIndex = pIdx.coerceIn(0, viewerShots.lastIndex),
+            title = "Selected Chart",
+            onDismiss = { previewIndex = null },
+        )
     }
 }

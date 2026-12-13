@@ -175,6 +175,45 @@ data class DuplicateTradeMatch(
 )
 
 /**
+ * Real per-stage latency & caching telemetry measured during screenshot analysis (never fabricated).
+ */
+data class AnalysisPerformanceMetrics(
+    val decodeAndPrepMs: Long = 0L,
+    val pass1InferenceMs: Long = 0L,
+    val pass2CropAndInferenceMs: Long = 0L,
+    val parseAndMergeMs: Long = 0L,
+    val totalMs: Long = 0L,
+    val cacheHits: Int = 0,
+    val cacheMisses: Int = 0,
+    val passCount: Int = 0,
+    val maxInputDimensionPx: Int = ChartRegionCropper.OPTIMAL_PASS1_DIMENSION_PX,
+    val modelUsed: String = "",
+)
+
+/**
+ * Verified extraction cache payload keyed by SHA-256 hash + screenshot stage.
+ */
+data class CachedExtractionEntry(
+    val cacheKey: String,
+    val sha256Hash: String,
+    val stage: String,
+    val modelUsed: String,
+    val passCount: Int,
+    val rawJsonPayload: String,
+    val extractedFieldCount: Int,
+    val cachedAtMillis: Long,
+)
+
+/**
+ * Storage contract for persistent SHA-256 verified Gemini screenshot extraction cache.
+ */
+interface ScreenshotExtractionCacheStore {
+    suspend fun get(cacheKey: String): CachedExtractionEntry?
+    suspend fun put(entry: CachedExtractionEntry)
+    suspend fun clear()
+}
+
+/**
  * Unified trade draft prepared from 1..8 screenshots for mandatory user confirmation (Parts 2, 3, 11).
  * Nothing is saved to Room until the user explicitly confirms in ScreenshotReviewScreen.
  */
@@ -242,6 +281,7 @@ data class ScreenshotReviewDraft(
     val aiStatusTitle: String = "",
     val aiStatusDetail: String = "",
     val strictNoGuessingApplied: Boolean = true,
+    val performanceMetrics: AnalysisPerformanceMetrics? = null,
 )
 
 enum class AiEngineMode(val label: String) {
@@ -270,6 +310,7 @@ interface ScreenshotAnalyzerService {
         targetExistingTradeId: String? = null,
         strictNoGuessing: Boolean = true,
         autoDuplicateCheck: Boolean = true,
+        forceRescan: Boolean = false,
         onProgress: (AiAnalysisPhase) -> Unit = {},
     ): ScreenshotAnalysisResult
 }
@@ -290,6 +331,7 @@ class LocalAssistedScreenshotAnalyzer : ScreenshotAnalyzerService {
         targetExistingTradeId: String?,
         strictNoGuessing: Boolean,
         autoDuplicateCheck: Boolean,
+        forceRescan: Boolean,
         onProgress: (AiAnalysisPhase) -> Unit,
     ): ScreenshotAnalysisResult {
         val emptyExtractions = screenshots.mapIndexed { idx, shot ->
@@ -388,34 +430,40 @@ object ScreenshotExtractionEngine {
 
     /**
      * Determines whether Stage 2 crop-and-zoom retry should run for a screenshot.
-     * Triggers whenever critical visible TradingView/chart fields remain null or LOW confidence.
+     * Optimized to avoid wasteful second-pass round-trips when all critical trade fields
+     * are already clearly extracted, while still triggering whenever entry/SL/direction are missing,
+     * multiple key metadata fields are missing, an exit screenshot lacks exit price, or any core
+     * field has LOW legibility confidence.
      */
     fun needsCropZoomRetry(
         pass1: StructuredScreenshotExtraction,
         stageHint: ScreenshotStage,
     ): Boolean {
         val effectiveStage = if (stageHint != ScreenshotStage.UNKNOWN) stageHint else pass1.screenshotType
-        val coreMissing = pass1.symbol == null ||
-            pass1.timeframe == null ||
-            pass1.direction == null ||
+        val essentialMissing = pass1.direction == null ||
             pass1.entryPrice == null ||
-            pass1.stopLoss == null ||
-            pass1.takeProfit == null ||
-            pass1.tradeDate == null ||
-            pass1.entryTime == null
+            pass1.stopLoss == null
+
+        val secondaryMissingCount = listOf(
+            pass1.symbol == null,
+            pass1.timeframe == null,
+            pass1.takeProfit == null,
+            pass1.tradeDate == null,
+            pass1.entryTime == null,
+        ).count { it }
 
         val exitExpected = effectiveStage in setOf(
             ScreenshotStage.PARTIAL_EXIT,
             ScreenshotStage.FINAL_EXIT,
             ScreenshotStage.RESULT,
         )
-        val exitMissing = exitExpected && (pass1.exitPrice == null || pass1.exitTime == null)
+        val exitMissing = exitExpected && pass1.exitPrice == null
 
         val coreLowConfidence = listOf(
             "symbol", "timeframe", "direction", "entry_price", "stop_loss", "take_profit", "trade_date", "entry_time"
         ).any { pass1.confidence[it] == FieldConfidence.LOW }
 
-        return coreMissing || exitMissing || coreLowConfidence
+        return essentialMissing || secondaryMissingCount >= 2 || exitMissing || coreLowConfidence
     }
 
     /**
@@ -426,12 +474,6 @@ object ScreenshotExtractionEngine {
         stageHint: ScreenshotStage,
     ): List<ChartRegionCropper.ChartRegionType> {
         val regions = linkedSetOf<ChartRegionCropper.ChartRegionType>()
-        if (pass1.symbol == null || pass1.timeframe == null ||
-            pass1.confidence["symbol"] == FieldConfidence.LOW ||
-            pass1.confidence["timeframe"] == FieldConfidence.LOW
-        ) {
-            regions.add(ChartRegionCropper.ChartRegionType.TOP_TOOLBAR)
-        }
         val exitExpected = stageHint in setOf(ScreenshotStage.PARTIAL_EXIT, ScreenshotStage.FINAL_EXIT, ScreenshotStage.RESULT)
         if (pass1.entryPrice == null || pass1.stopLoss == null || pass1.takeProfit == null ||
             (exitExpected && pass1.exitPrice == null) ||
@@ -449,11 +491,66 @@ object ScreenshotExtractionEngine {
         ) {
             regions.add(ChartRegionCropper.ChartRegionType.BOTTOM_TIME_AXIS)
         }
+        if (pass1.symbol == null || pass1.timeframe == null ||
+            pass1.confidence["symbol"] == FieldConfidence.LOW ||
+            pass1.confidence["timeframe"] == FieldConfidence.LOW
+        ) {
+            regions.add(ChartRegionCropper.ChartRegionType.TOP_TOOLBAR)
+        }
         if (pass1.direction == null || pass1.riskRewardRatio == null || pass1.positionSize == null) {
             regions.add(ChartRegionCropper.ChartRegionType.CENTER_POSITION_TOOL)
         }
         return if (regions.isEmpty()) ChartRegionCropper.ChartRegionType.entries else regions.toList()
     }
+
+    /**
+     * Caps Pass 2 crop payloads to the [maxRegions] highest-value regions so mid-range mobile
+     * connections stay fast without uploading redundant pixels.
+     */
+    fun prioritizeTargetRegions(
+        pass1: StructuredScreenshotExtraction,
+        stageHint: ScreenshotStage,
+        maxRegions: Int = 2,
+    ): List<ChartRegionCropper.ChartRegionType> {
+        val raw = targetRegionsForRetry(pass1, stageHint)
+        if (raw.size <= maxRegions) return raw
+        val prioritized = linkedSetOf<ChartRegionCropper.ChartRegionType>()
+        if (pass1.entryPrice == null || pass1.stopLoss == null || pass1.takeProfit == null || pass1.exitPrice == null) {
+            if (ChartRegionCropper.ChartRegionType.RIGHT_PRICE_SCALE in raw) {
+                prioritized.add(ChartRegionCropper.ChartRegionType.RIGHT_PRICE_SCALE)
+            }
+        }
+        if (pass1.direction == null || pass1.riskRewardRatio == null || pass1.positionSize == null) {
+            if (ChartRegionCropper.ChartRegionType.CENTER_POSITION_TOOL in raw) {
+                prioritized.add(ChartRegionCropper.ChartRegionType.CENTER_POSITION_TOOL)
+            }
+        }
+        if (pass1.tradeDate == null || pass1.entryTime == null || pass1.exitTime == null) {
+            if (ChartRegionCropper.ChartRegionType.BOTTOM_TIME_AXIS in raw) {
+                prioritized.add(ChartRegionCropper.ChartRegionType.BOTTOM_TIME_AXIS)
+            }
+        }
+        raw.forEach { if (prioritized.size < maxRegions) prioritized.add(it) }
+        return prioritized.take(maxRegions)
+    }
+
+    fun countNonNullExtractedFields(ext: StructuredScreenshotExtraction): Int = listOf(
+        ext.symbol,
+        ext.direction,
+        ext.entryPrice,
+        ext.stopLoss,
+        ext.takeProfit,
+        ext.exitPrice,
+        ext.tradeDate,
+        ext.entryTime,
+        ext.exitTime,
+        ext.positionSize,
+        ext.riskPercent,
+        ext.profitLoss,
+        ext.realizedR,
+        ext.session,
+        ext.timeframe,
+    ).count { it != null }
 
     /**
      * Cross-validates Pass 1 (full-resolution image) and Pass 2 (cropped/zoomed regions).

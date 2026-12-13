@@ -1,10 +1,14 @@
 package com.example.data
 
 import android.content.Context
+import com.example.ai.CachedExtractionEntry
+import com.example.ai.ScreenshotExtractionCacheStore
 import com.example.analytics.PartialExitEngine
 import com.example.data.local.ExtractionRecordDao
 import com.example.data.local.ExtractionRecordEntity
 import com.example.data.local.GoldEdgeDatabase
+import com.example.data.local.ScreenshotExtractionCacheDao
+import com.example.data.local.ScreenshotExtractionCacheEntity
 import com.example.data.local.StrategyDao
 import com.example.data.local.StrategyEntity
 import com.example.data.local.TradeDao
@@ -39,6 +43,7 @@ class GoldEdgeRepository(
     private val userSettingsDao: UserSettingsDao,
     private val extractionRecordDao: ExtractionRecordDao? = null,
     private val tradeNoteDao: TradeNoteDao? = null,
+    private val screenshotExtractionCacheDao: ScreenshotExtractionCacheDao? = null,
 ) {
     constructor(database: GoldEdgeDatabase) : this(
         tradeDao = database.tradeDao(),
@@ -48,9 +53,51 @@ class GoldEdgeRepository(
         userSettingsDao = database.userSettingsDao(),
         extractionRecordDao = database.extractionRecordDao(),
         tradeNoteDao = database.tradeNoteDao(),
+        screenshotExtractionCacheDao = database.screenshotExtractionCacheDao(),
     )
 
     constructor(context: Context) : this(GoldEdgeDatabase.getInstance(context))
+
+    /**
+     * Exposes Room v4 verified SHA-256 Gemini screenshot extraction cache to the Vision analyzer.
+     */
+    fun asExtractionCacheStore(): ScreenshotExtractionCacheStore = object : ScreenshotExtractionCacheStore {
+        override suspend fun get(cacheKey: String): CachedExtractionEntry? {
+            val entity = screenshotExtractionCacheDao?.getByKey(cacheKey) ?: return null
+            return CachedExtractionEntry(
+                cacheKey = entity.cacheKey,
+                sha256Hash = entity.sha256Hash,
+                stage = entity.stage,
+                modelUsed = entity.modelUsed,
+                passCount = entity.passCount,
+                rawJsonPayload = entity.rawJsonPayload,
+                extractedFieldCount = 0,
+                cachedAtMillis = entity.createdAtMillis,
+            )
+        }
+
+        override suspend fun put(entry: CachedExtractionEntry) {
+            screenshotExtractionCacheDao?.upsert(
+                ScreenshotExtractionCacheEntity(
+                    cacheKey = entry.cacheKey,
+                    sha256Hash = entry.sha256Hash,
+                    stage = entry.stage,
+                    modelUsed = entry.modelUsed,
+                    passCount = entry.passCount,
+                    rawJsonPayload = entry.rawJsonPayload,
+                    createdAtMillis = entry.cachedAtMillis,
+                )
+            )
+        }
+
+        override suspend fun clear() {
+            screenshotExtractionCacheDao?.clearAll()
+        }
+    }
+
+    suspend fun clearScreenshotExtractionCache(): Result<Unit> = runCatchingRoom {
+        screenshotExtractionCacheDao?.clearAll()
+    }
 
     // --- Reactive Room Observations ---
 

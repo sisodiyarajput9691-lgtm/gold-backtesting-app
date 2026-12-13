@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -68,18 +69,66 @@ fun TerminalCard(
     modifier: Modifier = Modifier,
     borderColor: Color = LocalTradingColors.current.cardBorder,
     containerColor: Color = MaterialTheme.colorScheme.surface,
+    glowAccent: Color? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val tradingColors = LocalTradingColors.current
+    val shape = RoundedCornerShape(18.dp)
+    val surfaceBrush = if (tradingColors.isDark && containerColor == MaterialTheme.colorScheme.surface) {
+        androidx.compose.ui.graphics.Brush.verticalGradient(
+            colors = listOf(
+                tradingColors.titaniumTop.copy(alpha = 0.94f),
+                tradingColors.titaniumBottom.copy(alpha = 0.98f),
+            ),
+        )
+    } else {
+        androidx.compose.ui.graphics.Brush.verticalGradient(
+            colors = listOf(containerColor, containerColor),
+        )
+    }
+    val effectiveBorderBrush = androidx.compose.ui.graphics.Brush.linearGradient(
+        colors = listOf(
+            (glowAccent ?: borderColor).copy(alpha = if (tradingColors.isDark) 0.72f else 0.55f),
+            borderColor.copy(alpha = 0.35f),
+            (glowAccent ?: tradingColors.holoBlue).copy(alpha = if (tradingColors.isDark) 0.32f else 0.18f),
+        ),
+    )
+
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = containerColor,
-        border = BorderStroke(1.dp, borderColor),
+        shape = shape,
+        color = Color.Transparent,
+        shadowElevation = if (tradingColors.isDark) 6.dp else 2.dp,
+        border = BorderStroke(1.dp, effectiveBorderBrush),
         modifier = modifier,
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            content = content,
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(brush = surfaceBrush, shape = shape),
+        ) {
+            if (tradingColors.isDark && glowAccent != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .background(
+                            androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    glowAccent.copy(alpha = 0.85f),
+                                    Color.Transparent,
+                                ),
+                            ),
+                        ),
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                content = content,
+            )
+        }
     }
 }
 
@@ -94,15 +143,35 @@ fun KpiMetricCard(
 ) {
     val tradingColors = LocalTradingColors.current
     var showFormula by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(15.dp)
+    val bgBrush = if (tradingColors.isDark) {
+        androidx.compose.ui.graphics.Brush.verticalGradient(
+            colors = listOf(
+                tradingColors.titaniumTop.copy(alpha = 0.86f),
+                tradingColors.titaniumBottom.copy(alpha = 0.96f),
+            ),
+        )
+    } else {
+        androidx.compose.ui.graphics.Brush.verticalGradient(
+            colors = listOf(
+                MaterialTheme.colorScheme.surface,
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            ),
+        )
+    }
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, tradingColors.cardBorder),
+        shape = shape,
+        color = Color.Transparent,
+        shadowElevation = if (tradingColors.isDark) 4.dp else 1.dp,
+        border = BorderStroke(1.dp, tradingColors.cardBorder.copy(alpha = 0.8f)),
         modifier = modifier,
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(bgBrush, shape)
+                .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
@@ -122,7 +191,7 @@ fun KpiMetricCard(
                     Icon(
                         imageVector = Icons.Filled.Info,
                         contentDescription = "Formula for $label",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                        tint = tradingColors.holoBlue.copy(alpha = 0.75f),
                         modifier = Modifier
                             .size(16.dp)
                             .clickable { showFormula = true },
@@ -180,6 +249,7 @@ fun SectionHeader(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onBackground,
             )
             if (!subtitle.isNullOrBlank()) {
@@ -192,15 +262,16 @@ fun SectionHeader(
         }
         if (!badge.isNullOrBlank()) {
             Surface(
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(9.dp),
                 color = tradingColors.goldContainer,
-                border = BorderStroke(1.dp, tradingColors.gold.copy(alpha = 0.35f)),
+                border = BorderStroke(1.dp, tradingColors.gold.copy(alpha = 0.55f)),
             ) {
                 Text(
                     text = badge,
                     style = MaterialTheme.typography.labelSmall,
-                    color = tradingColors.gold,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    color = tradingColors.goldBright,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                 )
             }
         }

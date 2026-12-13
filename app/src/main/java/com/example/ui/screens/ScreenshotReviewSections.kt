@@ -444,6 +444,47 @@ fun ReviewProvenanceAndGallerySection(
                 }
             }
 
+            draft.performanceMetrics?.let { perf ->
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = tradingColors.holographicBlue.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, tradingColors.holographicBlue.copy(alpha = 0.3f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Scan Telemetry · ${perf.totalMs} ms total",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = MonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = tradingColors.holographicBlue,
+                            )
+                            if (perf.cacheHits > 0) {
+                                StatusPill(
+                                    text = "${perf.cacheHits} CACHE HIT",
+                                    color = tradingColors.profit,
+                                    containerColor = tradingColors.profitContainer,
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Decode: ${perf.decodeAndPrepMs}ms · Pass 1 AI: ${perf.pass1InferenceMs}ms · Pass 2 Zoom: ${perf.pass2CropAndInferenceMs}ms · Parse/Merge: ${perf.parseAndMergeMs}ms · Max Input: ${perf.maxInputDimensionPx}px",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
             if (draft.conflicts.isNotEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),

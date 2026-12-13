@@ -19,10 +19,13 @@ import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.util.Locale
@@ -30,8 +33,11 @@ import java.util.Locale
 private const val TAG = "GeminiVisionAnalyzer"
 private const val PRIMARY_MODEL_NAME = "gemini-4-hydrogen"
 private const val FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite"
-private const val PRIMARY_TIMEOUT_MS = 28_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val PRIMARY_TIMEOUT_MS = 20_000L
+private const val FALLBACK_TIMEOUT_MS = 25_000L
+private const val PASS2_TIMEOUT_MS = 15_000L
+private const val MAX_PASS2_REGIONS = 2
+private const val MIN_FIELDS_TO_CACHE = 3
 
 private val SUPPORTED_MIME_TYPES = setOf("image/png", "image/jpeg", "image/jpg", "image/webp")
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
@@ -49,19 +55,27 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
 )
 
 /**
- * Multi-Stage Gemini Vision screenshot analyzer powered by Firebase AI Logic (`Firebase.ai`)
- * and protected by Firebase App Check.
+ * High-Performance Multi-Stage Gemini Vision screenshot analyzer powered by Firebase AI Logic
+ * (`Firebase.ai`) and protected by Firebase App Check.
  *
- * Stage 1: Full high-resolution chart inspection (up to 2400px, < 20 MB) reading TradingView /
- *          MT4 / MT5 toolbar, right price scale tags, bottom time axis, and Long/Short Position tool.
- * Stage 2: Automatic targeted Crop-and-Zoom retry on Top Toolbar, Right Price Scale, Bottom Time Axis,
- *          and Center Position Tool whenever critical fields remain missing or LOW confidence.
- * Stage 3: Cross-validation of Pass 1 vs Pass 2 + deterministic BUY/SELL geometry verification +
- *          setup-screenshot non-fabrication guard + ExtractionRecord audit payload preservation.
+ * Performance & Reliability Guarantees (Quantum Titanium X):
+ * 1. Persistent SHA-256 verified cache (Room v4) avoids duplicate Gemini network calls on re-scans.
+ * 2. In-flight request deduplication prevents duplicate concurrent API requests for identical screenshots.
+ * 3. Pass 1 uses optimal 1600px RGB_565 decode (~55% fewer pixels & 50% lower RAM) while keeping
+ *    original screenshots completely untouched on disk.
+ * 4. Pass 2 targeted crop-zoom is capped to max 2 highest-value regions (<= 1280px) and triggers
+ *    only when critical fields are genuinely missing or LOW confidence.
+ * 5. Strict split timeouts (20s primary / 25s fallback / 15s Pass 2), max 1 controlled failover retry,
+ *    no infinite retry loops, and real per-stage latency telemetry (`AnalysisPerformanceMetrics`).
  */
-class GeminiVisionScreenshotAnalyzer : ScreenshotAnalyzerService {
+class GeminiVisionScreenshotAnalyzer(
+    private val cacheStore: ScreenshotExtractionCacheStore? = null,
+) : ScreenshotAnalyzerService {
 
     override val engineMode: AiEngineMode = AiEngineMode.LIVE_GEMINI_VISION
+
+    private val inFlightMutex = Mutex()
+    private val inFlightRequests = mutableMapOf<String, CompletableDeferred<ScreenshotAnalysisResult>>()
 
     private val systemPrompt = content("system") {
         text(
@@ -287,6 +301,7 @@ class GeminiVisionScreenshotAnalyzer : ScreenshotAnalyzerService {
         targetExistingTradeId: String?,
         strictNoGuessing: Boolean,
         autoDuplicateCheck: Boolean,
+        forceRescan: Boolean,
         onProgress: (AiAnalysisPhase) -> Unit,
     ): ScreenshotAnalysisResult {
         if (screenshots.isEmpty()) {
@@ -301,6 +316,79 @@ class GeminiVisionScreenshotAnalyzer : ScreenshotAnalyzerService {
             )
         }
 
+        // In-flight deduplication: if an identical screenshot batch is already analyzing, join it.
+        val requestKey = buildBatchDedupeKey(screenshots, strictNoGuessing)
+        if (!forceRescan && requestKey.isNotBlank()) {
+            val existingDeferred: CompletableDeferred<ScreenshotAnalysisResult>? = inFlightMutex.withLock {
+                val active = inFlightRequests[requestKey]
+                if (active != null && active.isActive) {
+                    active
+                } else {
+                    inFlightRequests[requestKey] = CompletableDeferred()
+                    null
+                }
+            }
+            if (existingDeferred != null) {
+                Log.d(TAG, "Joining active in-flight Gemini Vision request for batch $requestKey")
+                return existingDeferred.await()
+            }
+        }
+
+        val deferredForThisRun: CompletableDeferred<ScreenshotAnalysisResult>? =
+            if (!forceRescan && requestKey.isNotBlank()) {
+                inFlightMutex.withLock { inFlightRequests[requestKey] }
+            } else null
+
+        val result = try {
+            executeAnalysisPipeline(
+                screenshots = screenshots,
+                existingTrades = existingTrades,
+                settings = settings,
+                targetExistingTradeId = targetExistingTradeId,
+                strictNoGuessing = strictNoGuessing,
+                autoDuplicateCheck = autoDuplicateCheck,
+                forceRescan = forceRescan,
+                onProgress = onProgress,
+            )
+        } catch (e: CancellationException) {
+            deferredForThisRun?.cancel(e)
+            throw e
+        } catch (e: Exception) {
+            val failure = ScreenshotAnalysisResult.Failure(ScreenshotExtractionEngine.classifyThrowable(e))
+            deferredForThisRun?.complete(failure)
+            return failure
+        } finally {
+            if (deferredForThisRun != null) {
+                inFlightMutex.withLock {
+                    if (inFlightRequests[requestKey] === deferredForThisRun) {
+                        inFlightRequests.remove(requestKey)
+                    }
+                }
+            }
+        }
+
+        deferredForThisRun?.complete(result)
+        return result
+    }
+
+    private suspend fun executeAnalysisPipeline(
+        screenshots: List<TradeScreenshot>,
+        existingTrades: List<Trade>,
+        settings: UserSettings,
+        targetExistingTradeId: String?,
+        strictNoGuessing: Boolean,
+        autoDuplicateCheck: Boolean,
+        forceRescan: Boolean,
+        onProgress: (AiAnalysisPhase) -> Unit,
+    ): ScreenshotAnalysisResult {
+        val totalStartNs = System.nanoTime()
+        var decodeAndPrepMs = 0L
+        var pass1InferenceMs = 0L
+        var pass2CropAndInferenceMs = 0L
+        var parseAndMergeMs = 0L
+        var cacheHits = 0
+        var cacheMisses = 0
+
         val extractions = mutableListOf<StructuredScreenshotExtraction>()
         val modelsUsed = linkedSetOf<String>()
         var totalPassesExecuted = 0
@@ -308,22 +396,49 @@ class GeminiVisionScreenshotAnalyzer : ScreenshotAnalyzerService {
         for ((index, shot) in screenshots.withIndex()) {
             currentCoroutineContext().ensureActive()
 
-            // Stage 0: Load high-resolution bitmap (up to 2400px, preserving crisp TradingView price labels)
+            val cacheKey = buildScreenshotCacheKey(shot)
+            if (!forceRescan && cacheStore != null && cacheKey != null) {
+                val cached = runCatching { withContext(Dispatchers.IO) { cacheStore?.get(cacheKey) } }.getOrNull()
+                if (cached != null && cached.rawJsonPayload.isNotBlank()) {
+                    val parseStartNs = System.nanoTime()
+                    val parsedCached = ScreenshotExtractionEngine.parseStructuredJson(
+                        rawJson = cached.rawJsonPayload,
+                        screenshotIndex = index,
+                        modelUsed = "${cached.modelUsed} (cached)",
+                    ).getOrNull()
+                    parseAndMergeMs += elapsedMs(parseStartNs)
+                    if (parsedCached != null) {
+                        cacheHits++
+                        modelsUsed.add("${cached.modelUsed} (cached)")
+                        totalPassesExecuted += cached.passCount.coerceAtLeast(1)
+                        extractions.add(parsedCached.copy(passCount = cached.passCount.coerceAtLeast(1)))
+                        continue
+                    }
+                }
+            }
+            cacheMisses++
+
+            // Stage 0: Fast memory-safe bitmap decode (1600px RGB_565 = ~55% fewer pixels & 50% less RAM)
             onProgress(AiAnalysisPhase.PreparingScreenshots(current = index + 1, total = screenshots.size))
+            val decodeStartNs = System.nanoTime()
             val bitmap = try {
                 withContext(Dispatchers.IO) {
                     validateMimeType(shot.mimeType)
-                    ChartRegionCropper.loadHighResolutionBitmap(shot.localPath)
+                    ChartRegionCropper.loadHighResolutionBitmap(
+                        localPath = shot.localPath,
+                        maxDimensionPx = ChartRegionCropper.OPTIMAL_PASS1_DIMENSION_PX,
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Screenshot #${index + 1} validation failed", e)
+                runCatching { Log.w(TAG, "Screenshot #${index + 1} validation failed", e) }
                 return ScreenshotAnalysisResult.Failure(ScreenshotExtractionEngine.classifyThrowable(e))
             }
+            decodeAndPrepMs += elapsedMs(decodeStartNs)
 
             try {
-                // Stage 1: Full high-resolution analysis
+                // Stage 1: Full-frame optimized chart extraction
                 val pass1Prompt = buildPass1Prompt(
                     screenshotNumber = index + 1,
                     totalScreenshots = screenshots.size,
@@ -336,16 +451,21 @@ class GeminiVisionScreenshotAnalyzer : ScreenshotAnalyzerService {
                     text(pass1Prompt)
                 }
 
+                val pass1StartNs = System.nanoTime()
                 val (rawJson1, modelUsed1) = runModelWithFailover(
                     inputContent = pass1Content,
                     index = index,
                     total = screenshots.size,
-                    stageLabel = "${shot.stageEnum().label} · Pass 1 Full-Res",
+                    stageLabel = "${shot.stageEnum().label} · Pass 1",
+                    primaryTimeoutMs = PRIMARY_TIMEOUT_MS,
+                    fallbackTimeoutMs = FALLBACK_TIMEOUT_MS,
                     onProgress = onProgress,
                 )
+                pass1InferenceMs += elapsedMs(pass1StartNs)
                 modelsUsed.add(modelUsed1)
                 totalPassesExecuted++
 
+                val parse1StartNs = System.nanoTime()
                 val pass1Parsed = ScreenshotExtractionEngine.parseStructuredJson(
                     rawJson = rawJson1,
                     screenshotIndex = index,
@@ -354,12 +474,19 @@ class GeminiVisionScreenshotAnalyzer : ScreenshotAnalyzerService {
                     Log.w(TAG, "Pass 1 JSON parse failed on screenshot #${index + 1}", parseErr)
                     return ScreenshotAnalysisResult.Failure(ScreenshotExtractionEngine.classifyThrowable(parseErr))
                 }
+                parseAndMergeMs += elapsedMs(parse1StartNs)
 
                 var finalExtraction = pass1Parsed
+                var bestCacheJson = rawJson1
 
-                // Stage 2: Conditional Crop & Zoom Retry when critical TradingView fields are missing or LOW confidence
+                // Stage 2: Conditional targeted Crop & Zoom Retry (capped to max 2 high-value regions)
                 if (ScreenshotExtractionEngine.needsCropZoomRetry(pass1Parsed, shot.stageEnum())) {
-                    val targetRegions = ScreenshotExtractionEngine.targetRegionsForRetry(pass1Parsed, shot.stageEnum())
+                    val pass2StartNs = System.nanoTime()
+                    val targetRegions = ScreenshotExtractionEngine.prioritizeTargetRegions(
+                        pass1 = pass1Parsed,
+                        stageHint = shot.stageEnum(),
+                        maxRegions = MAX_PASS2_REGIONS,
+                    )
                     val crops = withContext(Dispatchers.IO) {
                         ChartRegionCropper.createRegionCrops(bitmap, targetRegions)
                     }
@@ -382,12 +509,15 @@ class GeminiVisionScreenshotAnalyzer : ScreenshotAnalyzerService {
                                     inputContent = pass2Content,
                                     index = index,
                                     total = screenshots.size,
-                                    stageLabel = "${shot.stageEnum().label} · Pass 2 Zoom Crop",
+                                    stageLabel = "${shot.stageEnum().label} · Pass 2 Zoom (${crops.size} regions)",
+                                    primaryTimeoutMs = PASS2_TIMEOUT_MS,
+                                    fallbackTimeoutMs = PASS2_TIMEOUT_MS,
                                     onProgress = onProgress,
                                 )
                                 modelsUsed.add(modelUsed2)
                                 totalPassesExecuted++
 
+                                val parse2StartNs = System.nanoTime()
                                 val pass2Parsed = ScreenshotExtractionEngine.parseStructuredJson(
                                     rawJson = rawJson2,
                                     screenshotIndex = index,
@@ -395,12 +525,18 @@ class GeminiVisionScreenshotAnalyzer : ScreenshotAnalyzerService {
                                 ).getOrNull()
 
                                 if (pass2Parsed != null) {
-                                    // Stage 3: Cross-validate Pass 1 vs Pass 2 without silently overwriting conflicts
                                     finalExtraction = ScreenshotExtractionEngine.crossValidatePasses(
                                         pass1 = pass1Parsed,
                                         pass2 = pass2Parsed,
                                     )
+                                    // Keep the richer raw JSON for verified cache re-hydration
+                                    if (ScreenshotExtractionEngine.countNonNullExtractedFields(pass2Parsed) >
+                                        ScreenshotExtractionEngine.countNonNullExtractedFields(pass1Parsed)
+                                    ) {
+                                        bestCacheJson = rawJson2
+                                    }
                                 }
+                                parseAndMergeMs += elapsedMs(parse2StartNs)
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (pass2Err: Exception) {
@@ -410,6 +546,28 @@ class GeminiVisionScreenshotAnalyzer : ScreenshotAnalyzerService {
                         }
                     } finally {
                         crops.forEach { if (!it.bitmap.isRecycled) it.bitmap.recycle() }
+                    }
+                    pass2CropAndInferenceMs += elapsedMs(pass2StartNs)
+                }
+
+                // Store in persistent SHA-256 verified cache when extraction succeeded cleanly
+                val extractedCount = ScreenshotExtractionEngine.countNonNullExtractedFields(finalExtraction)
+                if (cacheStore != null && cacheKey != null && extractedCount >= MIN_FIELDS_TO_CACHE && finalExtraction.conflicts.isEmpty()) {
+                    runCatching {
+                        withContext(Dispatchers.IO) {
+                            cacheStore?.put(
+                                CachedExtractionEntry(
+                                    cacheKey = cacheKey,
+                                    sha256Hash = shot.sha256Hash,
+                                    stage = shot.stageEnum().name,
+                                    modelUsed = modelUsed1,
+                                    passCount = finalExtraction.passCount,
+                                    rawJsonPayload = bestCacheJson,
+                                    extractedFieldCount = extractedCount,
+                                    cachedAtMillis = System.currentTimeMillis(),
+                                )
+                            )
+                        }
                     }
                 }
 
@@ -427,6 +585,7 @@ class GeminiVisionScreenshotAnalyzer : ScreenshotAnalyzerService {
         }
 
         // Merge 1..8 screenshots into ONE unified trade draft with geometry validation & audit records
+        val mergeStartNs = System.nanoTime()
         val merged = ScreenshotExtractionEngine.mergeMultiScreenshotExtractions(
             screenshots = screenshots,
             extractions = extractions,
@@ -434,21 +593,38 @@ class GeminiVisionScreenshotAnalyzer : ScreenshotAnalyzerService {
             settings = settings,
             targetExistingTradeId = targetExistingTradeId,
         )
+        parseAndMergeMs += elapsedMs(mergeStartNs)
 
+        val totalMs = elapsedMs(totalStartNs)
         val modelLabel = modelsUsed.joinToString(" → ")
+        val metrics = AnalysisPerformanceMetrics(
+            decodeAndPrepMs = decodeAndPrepMs,
+            pass1InferenceMs = pass1InferenceMs,
+            pass2CropAndInferenceMs = pass2CropAndInferenceMs,
+            parseAndMergeMs = parseAndMergeMs,
+            totalMs = totalMs,
+            cacheHits = cacheHits,
+            cacheMisses = cacheMisses,
+            passCount = totalPassesExecuted,
+            maxInputDimensionPx = ChartRegionCropper.OPTIMAL_PASS1_DIMENSION_PX,
+            modelUsed = modelLabel,
+        )
+
         val extractedCount = merged.fieldSources.values.count { it == FieldSource.VISUALLY_EXTRACTED }
         val calculatedCount = merged.fieldSources.values.count { it == FieldSource.CALCULATED }
         val missingCount = merged.missingFields.size
         val conflictCount = merged.conflicts.size
 
         val statusTitle = when {
-            conflictCount > 0 -> "Gemini Multi-Stage Complete ($conflictCount Conflict${if (conflictCount > 1) "s" else ""})"
-            missingCount > 0 -> "Gemini Multi-Stage Complete (Partial Extraction)"
-            else -> "Gemini Multi-Stage Extraction Complete"
+            cacheHits == screenshots.size && screenshots.isNotEmpty() -> "Verified Cache Hit (${totalMs} ms)"
+            conflictCount > 0 -> "Gemini Vision Complete ($conflictCount Conflict${if (conflictCount > 1) "s" else ""})"
+            missingCount > 0 -> "Gemini Vision Complete (Partial Extraction)"
+            else -> "Gemini Vision Extraction Complete"
         }
         val statusDetail = buildString {
-            append("Model: $modelLabel ($totalPassesExecuted pass${if (totalPassesExecuted > 1) "es" else ""}). ")
-            append("Extracted $extractedCount field(s), calculated $calculatedCount, $missingCount missing")
+            append("Model: $modelLabel · Total: ${formatDurationLabel(totalMs)}")
+            if (cacheHits > 0) append(" ($cacheHits cached)")
+            append(". Extracted $extractedCount, calculated $calculatedCount, $missingCount missing")
             if (conflictCount > 0) append(", $conflictCount conflict(s) flagged")
             append(". Review and confirm every field before saving.")
         }
@@ -460,6 +636,7 @@ class GeminiVisionScreenshotAnalyzer : ScreenshotAnalyzerService {
             aiStatusTitle = statusTitle,
             aiStatusDetail = statusDetail,
             strictNoGuessingApplied = strictNoGuessing,
+            performanceMetrics = metrics,
         )
         return ScreenshotAnalysisResult.Success(finalDraft)
     }
@@ -469,6 +646,8 @@ class GeminiVisionScreenshotAnalyzer : ScreenshotAnalyzerService {
         index: Int,
         total: Int,
         stageLabel: String,
+        primaryTimeoutMs: Long,
+        fallbackTimeoutMs: Long,
         onProgress: (AiAnalysisPhase) -> Unit,
     ): Pair<String, String> {
         onProgress(
@@ -480,7 +659,7 @@ class GeminiVisionScreenshotAnalyzer : ScreenshotAnalyzerService {
             )
         )
         return try {
-            val text = streamResponseWithTimeout(primaryModel, inputContent, PRIMARY_TIMEOUT_MS)
+            val text = streamResponseWithTimeout(primaryModel, inputContent, primaryTimeoutMs)
             text to PRIMARY_MODEL_NAME
         } catch (e: CancellationException) {
             throw e
@@ -497,10 +676,32 @@ class GeminiVisionScreenshotAnalyzer : ScreenshotAnalyzerService {
                     stageLabel = stageLabel,
                 )
             )
-            val fallbackText = streamResponseWithTimeout(fallbackModel, inputContent, FALLBACK_TIMEOUT_MS)
+            val fallbackText = streamResponseWithTimeout(fallbackModel, inputContent, fallbackTimeoutMs)
             fallbackText to "$FALLBACK_MODEL_NAME (failover)"
         }
     }
+
+    private fun buildScreenshotCacheKey(shot: TradeScreenshot): String? {
+        val hash = shot.sha256Hash.trim()
+        if (hash.isBlank()) return null
+        return "${hash}_${shot.stageEnum().name}"
+    }
+
+    private fun buildBatchDedupeKey(
+        screenshots: List<TradeScreenshot>,
+        strictNoGuessing: Boolean,
+    ): String {
+        val parts = screenshots.mapNotNull { shot ->
+            val idKey = shot.sha256Hash.ifBlank { shot.localPath }
+            if (idKey.isBlank()) null else "$idKey:${shot.stageEnum().name}"
+        }.sorted()
+        return if (parts.isEmpty()) "" else "${parts.joinToString("|")}|strict=$strictNoGuessing"
+    }
+
+    private fun elapsedMs(startNs: Long): Long = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
+
+    private fun formatDurationLabel(ms: Long): String =
+        if (ms < 1000L) "${ms}ms" else String.format(Locale.US, "%.2fs", ms / 1000.0)
 
     private suspend fun streamResponseWithTimeout(
         model: GenerativeModel,

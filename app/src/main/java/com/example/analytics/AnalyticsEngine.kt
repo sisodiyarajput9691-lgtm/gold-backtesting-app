@@ -224,6 +224,7 @@ object AnalyticsEngine {
         val maxDrawdownR: Double = 0.0,
         val highestEquityPeakDollar: Double = 10000.0,
         val lowestEquityAfterPeakDollar: Double = 10000.0,
+        val highestPeakR: Double = 0.0,
         val drawdownStartDateIst: String? = null,
         val drawdownTroughDateIst: String? = null,
         val drawdownRecoveryDateIst: String? = null,
@@ -233,8 +234,14 @@ object AnalyticsEngine {
         val currentDrawdownR: Double = 0.0,
         val recoveryDurationTrades: Int? = null,
         val longestDrawdownPeriodTrades: Int = 0,
+        val drawdownDurationDays: Int = 0,
+        val recoveryDurationDays: Int? = null,
+        val recoveryFromPreviousPeakPercent: Double = 100.0,
+        val recoveryFromPeakR: Double = 0.0,
         val tradeByTradePoints: List<EquityPoint> = emptyList(),
         val dailyPoints: List<EquityPoint> = emptyList(),
+        val weeklyPoints: List<EquityPoint> = emptyList(),
+        val monthlyPoints: List<EquityPoint> = emptyList(),
     )
 
     data class CalendarDaySummary(
@@ -1119,7 +1126,53 @@ object AnalyticsEngine {
             dailyPoints.add(last.copy(index = dayIdx, label = dateIst.takeLast(5)))
         }
 
+        // Weekly aggregated equity points (ISO week in IST)
+        val weeklyPoints = mutableListOf<EquityPoint>()
+        val byWeek = tradePoints.drop(1).groupBy { pt ->
+            val cal = java.util.Calendar.getInstance(IstTimeEngine.IST_TIME_ZONE, Locale.US)
+            IstTimeEngine.parseIstDateTime(pt.dateIst, "12:00:00")?.let {
+                cal.timeInMillis = it.epochMillis
+            }
+            cal.firstDayOfWeek = java.util.Calendar.MONDAY
+            val yr = cal.get(java.util.Calendar.YEAR)
+            val wk = cal.get(java.util.Calendar.WEEK_OF_YEAR)
+            String.format(Locale.US, "%04d-W%02d", yr, wk)
+        }.toSortedMap()
+        var weekIdx = 0
+        weeklyPoints.add(tradePoints.first())
+        for ((weekKey, points) in byWeek) {
+            weekIdx++
+            val last = points.last()
+            weeklyPoints.add(last.copy(index = weekIdx, label = weekKey.takeLast(3)))
+        }
+
+        // Monthly aggregated equity points (YYYY-MM in IST)
+        val monthlyPoints = mutableListOf<EquityPoint>()
+        val byMonth = tradePoints.drop(1).groupBy { it.dateIst.take(7) }.toSortedMap()
+        var monthIdx = 0
+        monthlyPoints.add(tradePoints.first())
+        for ((monthKey, points) in byMonth) {
+            monthIdx++
+            val last = points.last()
+            monthlyPoints.add(last.copy(index = monthIdx, label = monthKey))
+        }
+
+        fun daysBetweenIst(startDate: String?, endDate: String?): Int? {
+            if (startDate.isNullOrBlank() || endDate.isNullOrBlank()) return null
+            val s = IstTimeEngine.parseIstDateTime(startDate, "12:00:00")?.epochMillis ?: return null
+            val e = IstTimeEngine.parseIstDateTime(endDate, "12:00:00")?.epochMillis ?: return null
+            return (((e - s) / 86_400_000L).toInt()).coerceAtLeast(0)
+        }
+
         val lastPt = tradePoints.last()
+        val ddDurationDays = daysBetweenIst(maxDdStartDate, maxDdTroughDate) ?: 0
+        val recDurationDays = if (recovered) daysBetweenIst(maxDdStartDate, recoveryDateIst) else null
+        val recoveryPct = when {
+            maxDdDollar <= 1e-6 -> 100.0
+            lastPt.drawdownDollar <= 1e-6 -> 100.0
+            else -> (((maxDdDollar - lastPt.drawdownDollar) / maxDdDollar) * 100.0).coerceIn(0.0, 100.0)
+        }
+
         return DrawdownAnalysisReport(
             initialBalance = safeInit,
             maxDrawdownDollar = maxDdDollar,
@@ -1127,6 +1180,7 @@ object AnalyticsEngine {
             maxDrawdownR = maxDdR,
             highestEquityPeakDollar = tradePoints.maxOf { it.peakEquityDollar },
             lowestEquityAfterPeakDollar = maxDdTroughDollar,
+            highestPeakR = tradePoints.maxOf { it.peakR },
             drawdownStartDateIst = maxDdStartDate,
             drawdownTroughDateIst = maxDdTroughDate,
             drawdownRecoveryDateIst = recoveryDateIst,
@@ -1136,8 +1190,14 @@ object AnalyticsEngine {
             currentDrawdownR = lastPt.drawdownR,
             recoveryDurationTrades = recoveryDurationTrades,
             longestDrawdownPeriodTrades = longestDdPeriodTrades,
+            drawdownDurationDays = ddDurationDays,
+            recoveryDurationDays = recDurationDays,
+            recoveryFromPreviousPeakPercent = recoveryPct,
+            recoveryFromPeakR = (lastPt.cumulativeR - tradePoints.maxOf { it.peakR }),
             tradeByTradePoints = tradePoints,
             dailyPoints = dailyPoints,
+            weeklyPoints = weeklyPoints,
+            monthlyPoints = monthlyPoints,
         )
     }
 

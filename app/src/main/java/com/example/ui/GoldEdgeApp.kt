@@ -30,11 +30,15 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.FactCheck
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.ImportExport
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Schedule
@@ -84,17 +88,21 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
 import com.example.ai.FirebaseAppCheckTokenManager
+import com.example.analytics.TradingIntelligenceEngine
 import com.example.data.GoldEdgeRepository
 import com.example.data.local.GoldEdgeDatabase
 import com.example.data.local.GoldEdgePreferencesStore
 import com.example.data.local.ScreenshotStorageManager
 import com.example.ui.screens.AddTradeScreen
+import com.example.ui.screens.AiCoachScreen
 import com.example.ui.screens.AnalyticsScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DayAnalysisScreen
 import com.example.ui.screens.DrawdownAnalysisScreen
 import com.example.ui.screens.EquityCurveScreen
 import com.example.ui.screens.ImportExportScreen
+import com.example.ui.screens.MoreHubScreen
+import com.example.ui.screens.PerformanceHeatmapScreen
 import com.example.ui.screens.ScreenshotAnalyzerScreen
 import com.example.ui.screens.ScreenshotReviewScreen
 import com.example.ui.screens.SessionAnalysisScreen
@@ -149,6 +157,9 @@ private fun GoldEdgeShell() {
     val storageStats by vm.storageStats.collectAsStateWithLifecycle()
     val isSaving by vm.isSaving.collectAsStateWithLifecycle()
     val snackbarMsg by vm.snackbarMessage.collectAsStateWithLifecycle()
+    val aiCoachBriefing by vm.aiCoachBriefing.collectAsStateWithLifecycle()
+    val isGeneratingBriefing by vm.isGeneratingCoachBriefing.collectAsStateWithLifecycle()
+    val aiCoachError by vm.aiCoachError.collectAsStateWithLifecycle()
 
     var currentDest by remember { mutableStateOf(GoldEdgeDestination.DASHBOARD) }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -187,7 +198,10 @@ private fun GoldEdgeShell() {
         scope.launch { drawerState.close() }
     }
 
-    GoldEdgeTheme(darkTheme = bundle.settings.darkThemeEnabled) {
+    GoldEdgeTheme(
+        darkTheme = bundle.settings.darkThemeEnabled,
+        reducedMotionOverride = bundle.appPreferences.reducedMotionEnabled,
+    ) {
         val tradingColors = LocalTradingColors.current
 
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -198,6 +212,10 @@ private fun GoldEdgeShell() {
                     GoldEdgeDestination.DASHBOARD -> DashboardScreen(
                         bundle = bundle,
                         onNavigate = ::navigateTo,
+                        onOpenTradeDetails = { tradeId ->
+                            vm.selectTradeForDetails(tradeId)
+                            currentDest = GoldEdgeDestination.TRADE_DETAILS
+                        },
                         onDateRangeChange = vm::setDateRange,
                         onStrategyChange = vm::setStrategyFilter,
                         onDirectionChange = vm::setDirectionFilter,
@@ -210,16 +228,17 @@ private fun GoldEdgeShell() {
                         isAnalyzing = isAnalyzing,
                         analysisPhase = analysisPhase,
                         appCheckDiag = appCheckDiag,
-                        onAnalyzeScreenshots = { urisWithStages, targetId ->
-                            vm.importScreenshotUrisForDraft(urisWithStages, targetId) {
+                        onAnalyzeScreenshots = { urisWithStages, targetId, forceRescan ->
+                            vm.importScreenshotUrisForDraft(urisWithStages, targetId, forceRescan) {
                                 currentDest = GoldEdgeDestination.SCREENSHOT_REVIEW
                             }
                         },
                         onRetryAnalysis = {
-                            vm.retryLastScreenshotAnalysis {
+                            vm.retryLastScreenshotAnalysis(forceRescan = true) {
                                 currentDest = GoldEdgeDestination.SCREENSHOT_REVIEW
                             }
                         },
+                        onCancelAnalysis = vm::cancelScreenshotAnalysis,
                         onContinueManually = {
                             vm.continueManuallyWithCurrentScreenshots {
                                 currentDest = GoldEdgeDestination.SCREENSHOT_REVIEW
@@ -343,6 +362,38 @@ private fun GoldEdgeShell() {
                         onDeleteScreenshot = vm::deleteScreenshotAttachment,
                     )
 
+                    GoldEdgeDestination.AI_COACH -> {
+                        val coachSnapshot = remember(bundle.analytics.filteredTrades, bundle.strategies, bundle.settings) {
+                            TradingIntelligenceEngine.computeCoachSnapshot(
+                                trades = bundle.analytics.filteredTrades,
+                                strategies = bundle.strategies,
+                                settings = bundle.settings,
+                            )
+                        }
+                        AiCoachScreen(
+                            snapshot = coachSnapshot,
+                            briefing = aiCoachBriefing,
+                            isGeneratingBriefing = isGeneratingBriefing,
+                            briefingError = aiCoachError,
+                            onGenerateBriefing = vm::generateAiCoachBriefing,
+                            onOpenHeatmap = { navigateTo(GoldEdgeDestination.PERFORMANCE_HEATMAP) },
+                        )
+                    }
+
+                    GoldEdgeDestination.PERFORMANCE_HEATMAP -> PerformanceHeatmapScreen(
+                        trades = bundle.analytics.filteredTrades,
+                        settings = bundle.settings,
+                        onOpenTradeDetails = { tradeId ->
+                            vm.selectTradeForDetails(tradeId)
+                            currentDest = GoldEdgeDestination.TRADE_DETAILS
+                        },
+                    )
+
+                    GoldEdgeDestination.MORE_HUB -> MoreHubScreen(
+                        bundle = bundle,
+                        onNavigate = ::navigateTo,
+                    )
+
                     GoldEdgeDestination.ANALYTICS -> AnalyticsScreen(
                         bundle = bundle,
                         onAddTrade = { navigateTo(GoldEdgeDestination.ADD_TRADE) },
@@ -392,6 +443,7 @@ private fun GoldEdgeShell() {
                         onDateRangeChange = vm::setDateRange,
                         onStrategyChange = vm::setStrategyFilter,
                         onDirectionChange = vm::setDirectionFilter,
+                        onSessionChange = vm::setSessionFilter,
                         onResetFilters = vm::resetFilters,
                         onAddTrade = { navigateTo(GoldEdgeDestination.ADD_TRADE) },
                     )
@@ -422,6 +474,8 @@ private fun GoldEdgeShell() {
                         onToggleDemoMode = vm::setDemoMode,
                         onToggleAiStrictMode = vm::updateAiStrictNoGuessing,
                         onToggleAiDuplicateCheck = vm::updateAiAutoDuplicateCheck,
+                        onToggleReducedMotion = vm::updateReducedMotion,
+                        onClearExtractionCache = vm::clearScreenshotExtractionCache,
                         onCleanupOrphanScreenshots = vm::cleanupOrphanScreenshots,
                         onOpenBackupRestore = { navigateTo(GoldEdgeDestination.IMPORT_EXPORT) },
                         onVerifyAppCheck = { vm.verifyAppCheck() },
@@ -543,13 +597,14 @@ private fun GoldEdgeShell() {
                             ) {
                                 val quickTabs = listOf(
                                     GoldEdgeDestination.DASHBOARD,
-                                    GoldEdgeDestination.SCREENSHOT_ANALYZER,
-                                    GoldEdgeDestination.ADD_TRADE,
                                     GoldEdgeDestination.TRADE_HISTORY,
+                                    GoldEdgeDestination.AI_COACH,
                                     GoldEdgeDestination.ANALYTICS,
+                                    GoldEdgeDestination.MORE_HUB,
                                 )
                                 quickTabs.forEach { tab ->
-                                    val selected = currentDest == tab
+                                    val selected = currentDest == tab ||
+                                        (tab == GoldEdgeDestination.MORE_HUB && currentDest !in quickTabs)
                                     NavigationBarItem(
                                         selected = selected,
                                         onClick = { navigateTo(tab) },
@@ -621,8 +676,10 @@ private fun NavigationSidebarContent(
         HorizontalDivider(color = tradingColors.cardBorder, modifier = Modifier.padding(vertical = 8.dp))
 
         val groups = listOf(
-            "JOURNAL CORE" to listOf(
+            "COMMAND & INTELLIGENCE" to listOf(
                 GoldEdgeDestination.DASHBOARD,
+                GoldEdgeDestination.AI_COACH,
+                GoldEdgeDestination.PERFORMANCE_HEATMAP,
                 GoldEdgeDestination.SCREENSHOT_ANALYZER,
                 GoldEdgeDestination.ADD_TRADE,
                 GoldEdgeDestination.TRADE_HISTORY,
@@ -635,9 +692,9 @@ private fun NavigationSidebarContent(
                 GoldEdgeDestination.STREAK_ANALYSIS,
             ),
             "RISK & CURVES" to listOf(
+                GoldEdgeDestination.EQUITY_CURVE,
                 GoldEdgeDestination.DRAWDOWN_ANALYSIS,
                 GoldEdgeDestination.TRADING_CALENDAR,
-                GoldEdgeDestination.EQUITY_CURVE,
             ),
             "WORKSPACE" to listOf(
                 GoldEdgeDestination.STRATEGY_MANAGEMENT,
@@ -675,13 +732,16 @@ private fun NavigationSidebarContent(
 }
 
 private fun destinationIcon(dest: GoldEdgeDestination): ImageVector = when (dest) {
-    GoldEdgeDestination.DASHBOARD -> Icons.Filled.Dashboard
+    GoldEdgeDestination.DASHBOARD -> Icons.Filled.Home
     GoldEdgeDestination.SCREENSHOT_ANALYZER -> Icons.Filled.AutoAwesome
     GoldEdgeDestination.SCREENSHOT_REVIEW -> Icons.Filled.FactCheck
     GoldEdgeDestination.ADD_TRADE -> Icons.Filled.AddCircle
     GoldEdgeDestination.TRADE_HISTORY -> Icons.Filled.History
     GoldEdgeDestination.TRADE_DETAILS -> Icons.Filled.ReceiptLong
+    GoldEdgeDestination.AI_COACH -> Icons.Filled.Psychology
+    GoldEdgeDestination.PERFORMANCE_HEATMAP -> Icons.Filled.GridView
     GoldEdgeDestination.ANALYTICS -> Icons.Filled.Analytics
+    GoldEdgeDestination.MORE_HUB -> Icons.Filled.MoreHoriz
     GoldEdgeDestination.TIME_ANALYSIS -> Icons.Filled.Schedule
     GoldEdgeDestination.DAY_ANALYSIS -> Icons.Filled.DateRange
     GoldEdgeDestination.SESSION_ANALYSIS -> Icons.Filled.Public

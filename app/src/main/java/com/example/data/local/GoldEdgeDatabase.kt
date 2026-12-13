@@ -771,6 +771,38 @@ interface UserSettingsDao {
     suspend fun upsertSettings(settings: UserSettingsEntity)
 }
 
+@Entity(
+    tableName = "screenshot_extraction_cache",
+    indices = [
+        Index(value = ["sha256Hash"]),
+        Index(value = ["createdAtMillis"]),
+    ],
+)
+data class ScreenshotExtractionCacheEntity(
+    @PrimaryKey val cacheKey: String,
+    val sha256Hash: String,
+    val stage: String,
+    val modelUsed: String,
+    val passCount: Int,
+    val rawJsonPayload: String,
+    val createdAtMillis: Long,
+)
+
+@Dao
+interface ScreenshotExtractionCacheDao {
+    @Query("SELECT * FROM screenshot_extraction_cache WHERE cacheKey = :cacheKey LIMIT 1")
+    suspend fun getByKey(cacheKey: String): ScreenshotExtractionCacheEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: ScreenshotExtractionCacheEntity)
+
+    @Query("DELETE FROM screenshot_extraction_cache WHERE cacheKey = :cacheKey")
+    suspend fun deleteByKey(cacheKey: String)
+
+    @Query("DELETE FROM screenshot_extraction_cache")
+    suspend fun clearAll()
+}
+
 @Database(
     entities = [
         TradeEntity::class,
@@ -780,8 +812,9 @@ interface UserSettingsDao {
         TradeNoteEntity::class,
         StrategyEntity::class,
         UserSettingsEntity::class,
+        ScreenshotExtractionCacheEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 @TypeConverters(GoldEdgeTypeConverters::class)
@@ -793,6 +826,7 @@ abstract class GoldEdgeDatabase : RoomDatabase() {
     abstract fun tradeNoteDao(): TradeNoteDao
     abstract fun strategyDao(): StrategyDao
     abstract fun userSettingsDao(): UserSettingsDao
+    abstract fun screenshotExtractionCacheDao(): ScreenshotExtractionCacheDao
 
     companion object {
         private const val DATABASE_NAME = "gold_edge_backtesting.db"
@@ -925,6 +959,32 @@ abstract class GoldEdgeDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Safe non-destructive migration from v3 to v4 (Quantum Titanium X).
+         * Adds SHA-256 verified Gemini screenshot extraction cache table to avoid redundant network
+         * calls while preserving 100% of existing trades, partial exits, screenshots, strategies, and settings.
+         */
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `screenshot_extraction_cache` (
+                        `cacheKey` TEXT NOT NULL,
+                        `sha256Hash` TEXT NOT NULL,
+                        `stage` TEXT NOT NULL,
+                        `modelUsed` TEXT NOT NULL,
+                        `passCount` INTEGER NOT NULL,
+                        `rawJsonPayload` TEXT NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`cacheKey`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_screenshot_extraction_cache_sha256Hash` ON `screenshot_extraction_cache` (`sha256Hash`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_screenshot_extraction_cache_createdAtMillis` ON `screenshot_extraction_cache` (`createdAtMillis`)")
+            }
+        }
+
         @Volatile
         private var instance: GoldEdgeDatabase? = null
 
@@ -935,7 +995,7 @@ abstract class GoldEdgeDatabase : RoomDatabase() {
                     GoldEdgeDatabase::class.java,
                     DATABASE_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { instance = it }
             }

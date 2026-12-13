@@ -68,6 +68,8 @@ fun SettingsScreen(
     onToggleDemoMode: (Boolean) -> Unit,
     onToggleAiStrictMode: (Boolean) -> Unit,
     onToggleAiDuplicateCheck: (Boolean) -> Unit,
+    onToggleReducedMotion: (Boolean) -> Unit = {},
+    onClearExtractionCache: () -> Unit = {},
     onCleanupOrphanScreenshots: () -> Unit,
     onOpenBackupRestore: () -> Unit,
     onVerifyAppCheck: () -> Unit,
@@ -292,6 +294,22 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
+                    Text("Reduced Motion (Vivo T2x / 60Hz Battery Mode)", style = MaterialTheme.typography.titleSmall)
+                    Text("Disables non-essential chart reveal animations for instant rendering", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(
+                    checked = bundle.appPreferences.reducedMotionEnabled,
+                    onCheckedChange = onToggleReducedMotion,
+                    modifier = Modifier.testTag("settings_reduced_motion_switch"),
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text("Isolated Demo Preview Mode", style = MaterialTheme.typography.titleSmall)
                     Text("Preview all charts with sample XAUUSD data without touching real trades", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -423,11 +441,22 @@ fun SettingsScreen(
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "All trades, partial exits, strategies, and screenshots are stored privately on-device using Room SQLite v2 + DataStore. No login or cloud database is required.",
+                text = "All trades, partial exits, strategies, screenshots, and verified SHA-256 extraction cache are stored privately on-device using Room SQLite v4 + DataStore. No login or cloud database is required.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = onClearExtractionCache,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("clear_extraction_cache_button"),
+            ) {
+                Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Clear Verified Gemini Extraction Cache")
+            }
+            Spacer(Modifier.height(8.dp))
             OutlinedButton(
                 onClick = onCleanupOrphanScreenshots,
                 modifier = Modifier
@@ -448,9 +477,9 @@ fun SettingsScreen(
                 Text("Application Information", style = MaterialTheme.typography.titleMedium)
             }
             Spacer(Modifier.height(6.dp))
-            Text("GOLD EDGE · Version 3.0 (AI XAUUSD Backtesting Journal)", style = MaterialTheme.typography.bodySmall)
+            Text("GOLD EDGE · Quantum Titanium X (AI XAUUSD Trading Intelligence)", style = MaterialTheme.typography.bodySmall)
             Text("Package: com.aistudio.goldedge.vxkrmn", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("Timezone: Asia/Kolkata (IST) · 12-hour AM/PM · Room v2 + Gemini Vision", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Timezone: Asia/Kolkata (IST) · 12h AM/PM · Room v4 + Gemini Vision + AI Coach", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.height(24.dp))
     }

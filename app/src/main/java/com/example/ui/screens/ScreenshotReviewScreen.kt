@@ -1041,24 +1041,13 @@ fun ScreenshotReviewScreen(
             onDismiss = { showExitTimePicker = false },
         )
     }
-    if (zoomedImagePath != null) {
-        val path = zoomedImagePath!!
-        val model: Any = if (path.startsWith("/")) File(path) else path
-        AlertDialog(
-            onDismissRequest = { zoomedImagePath = null },
-            title = { Text("Original Screenshot") },
-            text = {
-                AsyncImage(
-                    model = model,
-                    contentDescription = "Zoomed screenshot",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(380.dp)
-                        .clip(RoundedCornerShape(10.dp)),
-                )
-            },
-            confirmButton = { TextButton(onClick = { zoomedImagePath = null }) { Text("Close") } },
+    if (zoomedImagePath != null && draft.screenshots.isNotEmpty()) {
+        val initialIdx = draft.screenshots.indexOfFirst { it.localPath == zoomedImagePath }.coerceAtLeast(0)
+        com.example.ui.components.FullScreenScreenshotViewer(
+            screenshots = draft.screenshots,
+            initialIndex = initialIdx,
+            title = "Review Chart",
+            onDismiss = { zoomedImagePath = null },
         )
     }
 }

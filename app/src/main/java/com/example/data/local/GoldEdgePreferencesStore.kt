@@ -16,7 +16,8 @@ private val Context.goldEdgeDataStore: DataStore<Preferences> by preferencesData
 )
 
 /**
- * Local DataStore preference layer for lightweight app-wide UI preferences and AI analyzer settings.
+ * Local DataStore preference layer for lightweight app-wide UI preferences,
+ * reduced-motion tuning (for Android 15 / Vivo T2x 5G), and AI analyzer settings.
  * Works completely offline without any login or cloud dependency.
  */
 data class AppPreferences(
@@ -24,6 +25,7 @@ data class AppPreferences(
     val preferredSortOption: TradeSortOption = TradeSortOption.NEWEST,
     val aiStrictNoGuessingMode: Boolean = true,
     val aiAutoDuplicateCheck: Boolean = true,
+    val reducedMotionEnabled: Boolean = false,
     val lastSelectedStrategyName: String = "Trader Casa",
 )
 
@@ -37,6 +39,7 @@ class GoldEdgePreferencesStore(private val context: Context) {
             } ?: TradeSortOption.NEWEST,
             aiStrictNoGuessingMode = prefs[KEY_AI_STRICT_MODE] ?: true,
             aiAutoDuplicateCheck = prefs[KEY_AI_DUP_CHECK] ?: true,
+            reducedMotionEnabled = prefs[KEY_REDUCED_MOTION] ?: false,
             lastSelectedStrategyName = prefs[KEY_LAST_STRATEGY] ?: "Trader Casa",
         )
     }
@@ -57,6 +60,10 @@ class GoldEdgePreferencesStore(private val context: Context) {
         context.goldEdgeDataStore.edit { it[KEY_AI_DUP_CHECK] = enabled }
     }
 
+    suspend fun setReducedMotion(enabled: Boolean) {
+        context.goldEdgeDataStore.edit { it[KEY_REDUCED_MOTION] = enabled }
+    }
+
     suspend fun setLastSelectedStrategy(name: String) {
         context.goldEdgeDataStore.edit { it[KEY_LAST_STRATEGY] = name }
     }
@@ -66,6 +73,7 @@ class GoldEdgePreferencesStore(private val context: Context) {
         private val KEY_SORT_OPTION = stringPreferencesKey("trade_sort_option")
         private val KEY_AI_STRICT_MODE = booleanPreferencesKey("ai_strict_no_guessing")
         private val KEY_AI_DUP_CHECK = booleanPreferencesKey("ai_auto_duplicate_check")
+        private val KEY_REDUCED_MOTION = booleanPreferencesKey("reduced_motion_enabled")
         private val KEY_LAST_STRATEGY = stringPreferencesKey("last_selected_strategy")
     }
 }

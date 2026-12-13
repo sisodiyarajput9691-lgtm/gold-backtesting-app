@@ -634,25 +634,17 @@ fun TradeDetailsScreen(
     }
 
     if (zoomedImagePath != null) {
-        val path = zoomedImagePath!!
-        val model: Any = if (path.startsWith("/")) File(path) else path
-        AlertDialog(
-            onDismissRequest = { zoomedImagePath = null },
-            title = { Text("Trade Screenshot") },
-            text = {
-                AsyncImage(
-                    model = model,
-                    contentDescription = "Zoomed trade screenshot",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(380.dp)
-                        .clip(RoundedCornerShape(10.dp)),
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { zoomedImagePath = null }) { Text("Close") }
-            },
+        val viewerShots = trade.screenshots.ifEmpty {
+            trade.screenshotUri?.takeIf { it.isNotBlank() }?.let { path ->
+                listOf(TradeScreenshot(id = "legacy", tradeId = trade.id, localPath = path, stage = ScreenshotStage.SETUP.name))
+            }.orEmpty()
+        }
+        val initialIdx = viewerShots.indexOfFirst { it.localPath == zoomedImagePath }.coerceAtLeast(0)
+        com.example.ui.components.FullScreenScreenshotViewer(
+            screenshots = viewerShots,
+            initialIndex = initialIdx,
+            title = "${trade.tradeCode} · Chart",
+            onDismiss = { zoomedImagePath = null },
         )
     }
 }
