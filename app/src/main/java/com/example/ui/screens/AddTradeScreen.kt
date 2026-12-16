@@ -56,6 +56,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.analytics.AchievedRrStatus
 import com.example.analytics.IstTimeEngine
 import com.example.model.SessionKey
 import com.example.model.Strategy
@@ -146,10 +147,37 @@ fun AddTradeScreen(
         mutableStateOf(editingTrade?.riskPercent?.toString() ?: settings.defaultRiskPercent.toString())
     }
     var rewardAmount by remember(editingTrade) { mutableStateOf(editingTrade?.rewardAmount?.toString() ?: "") }
-    var actualPnl by remember(editingTrade) { mutableStateOf(editingTrade?.actualPnl?.toString() ?: "") }
-    var rMultiple by remember(editingTrade) { mutableStateOf(editingTrade?.rMultiple?.toString() ?: "") }
+    var actualPnl by remember(editingTrade) {
+        mutableStateOf(
+            when {
+                editingTrade == null -> ""
+                !editingTrade.hasMonetaryPnl && editingTrade.actualPnl == 0.0 -> ""
+                else -> editingTrade.actualPnl.toString()
+            }
+        )
+    }
+    var rMultiple by remember(editingTrade) {
+        mutableStateOf(
+            when {
+                editingTrade == null -> ""
+                !editingTrade.hasMonetaryPnl && editingTrade.rMultiple == 0.0 -> ""
+                else -> editingTrade.rMultiple.toString()
+            }
+        )
+    }
     var plannedRR by remember(editingTrade) { mutableStateOf(editingTrade?.plannedRR?.toString() ?: "2.0") }
-    var realizedRR by remember(editingTrade) { mutableStateOf(editingTrade?.realizedRR?.toString() ?: "") }
+    var realizedRR by remember(editingTrade) {
+        mutableStateOf(
+            when {
+                editingTrade == null -> ""
+                editingTrade.achievedRrStatus == AchievedRrStatus.INVALID.name ||
+                    editingTrade.achievedRrStatus == AchievedRrStatus.MISSING.name -> ""
+                editingTrade.achievedRrValue != null && editingTrade.achievedRrValue > 0.0 -> editingTrade.achievedRrValue.toString()
+                editingTrade.realizedRR > 0.0 -> editingTrade.realizedRR.toString()
+                else -> ""
+            }
+        )
+    }
 
     // Additional Info
     var sessionKey by remember(editingTrade) {
@@ -269,23 +297,78 @@ fun AddTradeScreen(
             validationError = "Exit timestamp (${xIst.dateString} ${xIst.time12Hour} IST) cannot be earlier than entry timestamp."
             return null
         }
-        val ep = entryPrice.toDoubleOrNull()
-        val xp = exitPrice.toDoubleOrNull()
-        if (ep == null || ep < 0.0 || xp == null || xp < 0.0) {
+        val isNonMonetaryEdit = editingTrade != null && !editingTrade.hasMonetaryPnl
+        val epParsed = entryPrice.toDoubleOrNull()
+        val xpParsed = exitPrice.toDoubleOrNull()
+        if (isNonMonetaryEdit) {
+            if ((epParsed != null && epParsed < 0.0) || (xpParsed != null && xpParsed < 0.0)) {
+                validationError = "Entry Price and Exit Price cannot be negative."
+                return null
+            }
+        } else if (epParsed == null || epParsed < 0.0 || xpParsed == null || xpParsed < 0.0) {
             validationError = "Valid non-negative Entry Price and Exit Price are required."
             return null
         }
-        val pnl = actualPnl.toDoubleOrNull()
-        if (pnl == null) {
+        val ep = epParsed ?: 0.0
+        val xp = xpParsed ?: 0.0
+
+        val pnlParsed = actualPnl.toDoubleOrNull()
+        if (pnlParsed == null && !isNonMonetaryEdit) {
             validationError = "Actual P&L ($) is required (enter 0 for breakeven)."
             return null
         }
+        val resolvedHasMonetaryPnl = if (isNonMonetaryEdit) {
+            pnlParsed != null && actualPnl.trim().isNotEmpty()
+        } else {
+            true
+        }
+        val pnl = pnlParsed ?: 0.0
+
         val riskAmt = riskAmount.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
         val riskPct = riskPercent.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: 0.0
-        val rMult = rMultiple.toDoubleOrNull() ?: if (riskAmt > 0.0) pnl / riskAmt else 0.0
+        val explicitRealizedRr = realizedRR.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+        val rMult = rMultiple.toDoubleOrNull()
+            ?: if (resolvedHasMonetaryPnl && riskAmt > 0.0) pnl / riskAmt else (explicitRealizedRr ?: 0.0)
         val pRR = plannedRR.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
-        val rRR = realizedRR.toDoubleOrNull() ?: rMult
+        val rRR = explicitRealizedRr ?: realizedRR.toDoubleOrNull() ?: rMult
         val rewAmt = rewardAmount.toDoubleOrNull()?.coerceAtLeast(0.0) ?: (riskAmt * pRR)
+
+        val newAchievedStatus: String?
+        val newAchievedValue: Double?
+        val newAchievedRaw: String
+        val newNetRValue: Double?
+        when {
+            explicitRealizedRr != null -> {
+                newAchievedStatus = AchievedRrStatus.VALID.name
+                newAchievedValue = explicitRealizedRr
+                newAchievedRaw = String.format(Locale.US, "1:%.2f", explicitRealizedRr)
+                newNetRValue = if (editingTrade?.netRValue != null) explicitRealizedRr else editingTrade?.netRValue
+            }
+            editingTrade != null && editingTrade.achievedRrStatus == AchievedRrStatus.INVALID.name && realizedRR.isBlank() -> {
+                newAchievedStatus = AchievedRrStatus.INVALID.name
+                newAchievedValue = null
+                newAchievedRaw = editingTrade.achievedRrRaw
+                newNetRValue = editingTrade.netRValue
+            }
+            editingTrade != null && editingTrade.achievedRrStatus == AchievedRrStatus.MISSING.name && realizedRR.isBlank() -> {
+                newAchievedStatus = AchievedRrStatus.MISSING.name
+                newAchievedValue = null
+                newAchievedRaw = editingTrade.achievedRrRaw
+                newNetRValue = editingTrade.netRValue
+            }
+            rRR > 0.0 -> {
+                newAchievedStatus = AchievedRrStatus.VALID.name
+                newAchievedValue = rRR
+                newAchievedRaw = String.format(Locale.US, "1:%.2f", rRR)
+                newNetRValue = editingTrade?.netRValue
+            }
+            else -> {
+                newAchievedStatus = if (resolvedHasMonetaryPnl) null else AchievedRrStatus.MISSING.name
+                newAchievedValue = null
+                newAchievedRaw = ""
+                newNetRValue = editingTrade?.netRValue
+            }
+        }
 
         validationError = null
         val durationSec = IstTimeEngine.calculateHoldingDurationSeconds(eIst.epochMillis, xIst.epochMillis)
@@ -332,6 +415,25 @@ fun AddTradeScreen(
             rMultiple = rMult,
             plannedRR = pRR,
             realizedRR = rRR,
+            achievedRrRaw = newAchievedRaw,
+            achievedRrValue = newAchievedValue,
+            achievedRrStatus = newAchievedStatus.orEmpty(),
+            netRValue = newNetRValue,
+            hasMonetaryPnl = resolvedHasMonetaryPnl,
+            originalResultText = editingTrade?.originalResultText.orEmpty(),
+            importBatchId = editingTrade?.importBatchId.orEmpty(),
+            tradeClassification = editingTrade?.tradeClassification.orEmpty(),
+            commission = editingTrade?.commission ?: 0.0,
+            swap = editingTrade?.swap ?: 0.0,
+            otherCosts = editingTrade?.otherCosts ?: 0.0,
+            grossRealizedPnl = editingTrade?.grossRealizedPnl,
+            netRealizedPnl = editingTrade?.netRealizedPnl,
+            netRMultiple = editingTrade?.netRMultiple,
+            stopLossMovedToBe = editingTrade?.stopLossMovedToBe ?: false,
+            breakEvenSlPrice = editingTrade?.breakEvenSlPrice,
+            trailingStopLoss = editingTrade?.trailingStopLoss,
+            marketConditions = editingTrade?.marketConditions.orEmpty(),
+            screenshotTimezoneConfirmed = editingTrade?.screenshotTimezoneConfirmed ?: true,
             sessionName = sessionKey.code,
             entryReason = entryReason.trim(),
             exitReason = exitReason.trim(),
@@ -344,6 +446,8 @@ fun AddTradeScreen(
             tags = parsedTags,
             exits = editingTrade?.exits.orEmpty(),
             screenshots = editingTrade?.screenshots.orEmpty(),
+            extractionRecords = editingTrade?.extractionRecords.orEmpty(),
+            tradeNoteItems = editingTrade?.tradeNoteItems.orEmpty(),
         )
     }
 
@@ -672,8 +776,19 @@ fun AddTradeScreen(
             }
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                DecimalField("Entry Price *", entryPrice, { entryPrice = it }, Modifier.weight(1f).testTag("entry_price_input"))
-                DecimalField("Exit Price *", exitPrice, { exitPrice = it }, Modifier.weight(1f).testTag("exit_price_input"))
+                val nonMonetaryEdit = editingTrade != null && !editingTrade.hasMonetaryPnl
+                DecimalField(
+                    if (nonMonetaryEdit) "Entry Price" else "Entry Price *",
+                    entryPrice,
+                    { entryPrice = it },
+                    Modifier.weight(1f).testTag("entry_price_input"),
+                )
+                DecimalField(
+                    if (nonMonetaryEdit) "Exit Price" else "Exit Price *",
+                    exitPrice,
+                    { exitPrice = it },
+                    Modifier.weight(1f).testTag("exit_price_input"),
+                )
             }
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -690,9 +805,22 @@ fun AddTradeScreen(
         // 4. Risk & Reward (Full Manual Override)
         TerminalCard(modifier = Modifier.fillMaxWidth()) {
             Text("Risk & Reward (Manual Override Supported)", style = MaterialTheme.typography.titleMedium, color = tradingColors.gold)
+            if (editingTrade != null && editingTrade.achievedRrStatus == AchievedRrStatus.INVALID.name && realizedRR.isBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Imported R:R raw text: '${editingTrade.achievedRrRaw}' (INVALID) — enter a valid numeric Realized R:R below to fix, or leave blank to preserve the raw record.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tradingColors.loss,
+                )
+            }
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                DecimalField("Actual P&L (${settings.defaultCurrency}) *", actualPnl, { actualPnl = it }, Modifier.weight(1f).testTag("actual_pnl_input"))
+                val pnlLabel = if (editingTrade != null && !editingTrade.hasMonetaryPnl) {
+                    "Actual P&L (${settings.defaultCurrency}, optional)"
+                } else {
+                    "Actual P&L (${settings.defaultCurrency}) *"
+                }
+                DecimalField(pnlLabel, actualPnl, { actualPnl = it }, Modifier.weight(1f).testTag("actual_pnl_input"))
                 DecimalField("Result (R-Multiple)", rMultiple, { rMultiple = it }, Modifier.weight(1f).testTag("r_multiple_input"))
             }
             Spacer(Modifier.height(10.dp))

@@ -60,9 +60,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.analytics.AchievedRrStatus
 import com.example.analytics.AnalyticsEngine
 import com.example.analytics.IstTimeEngine
 import com.example.analytics.PartialExitEngine
+import com.example.analytics.RiskRewardParser
 import com.example.model.ScreenshotStage
 import com.example.model.Trade
 import com.example.model.TradeDirection
@@ -110,6 +112,7 @@ fun TradeDetailsScreen(
     }
 
     val exitSummary = remember(trade) { PartialExitEngine.summarizeTrade(trade) }
+    val resolvedRr = remember(trade) { RiskRewardParser.resolveTradeAchievedRr(trade) }
     var showAddExitDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var attachStage by remember { mutableStateOf(ScreenshotStage.RESULT) }
@@ -220,6 +223,13 @@ fun TradeDetailsScreen(
                             containerColor = tradingColors.info.copy(alpha = 0.16f),
                         )
                     }
+                    if (trade.originalResultText.isNotBlank() && !trade.originalResultText.equals(trade.status, ignoreCase = true)) {
+                        StatusPill(
+                            text = "SRC ${trade.originalResultText.uppercase(Locale.US)}",
+                            color = tradingColors.holographicBlue,
+                            containerColor = tradingColors.holographicBlue.copy(alpha = 0.14f),
+                        )
+                    }
                     StatusPill(
                         text = "Grade ${trade.tradeQuality}",
                         color = tradingColors.gold,
@@ -233,25 +243,55 @@ fun TradeDetailsScreen(
                 ) {
                     Column {
                         Text("Net Realized P&L", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(
-                            text = AnalyticsEngine.formatCurrency(trade.actualPnl, settings.defaultCurrency, showSign = true),
-                            style = MaterialTheme.typography.headlineSmall.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold),
-                            color = if (trade.actualPnl > 0.0) tradingColors.profit else if (trade.actualPnl < 0.0) tradingColors.loss else outcomeColor,
-                        )
+                        if (trade.hasMonetaryPnl) {
+                            Text(
+                                text = AnalyticsEngine.formatCurrency(trade.actualPnl, settings.defaultCurrency, showSign = true),
+                                style = MaterialTheme.typography.headlineSmall.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold),
+                                color = if (trade.actualPnl > 0.0) tradingColors.profit else if (trade.actualPnl < 0.0) tradingColors.loss else outcomeColor,
+                            )
+                        } else {
+                            Text(
+                                text = "Not Recorded",
+                                style = MaterialTheme.typography.titleMedium.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "Non-monetary R:R backtest record",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                     Column(horizontalAlignment = Alignment.End) {
-                        Text("Realized R (Gross / Net)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        val costsTotal = trade.totalTradingCosts()
-                        val netRVal = if (costsTotal > 0.0) trade.effectiveNetR() else trade.rMultiple
-                        Text(
-                            text = if (costsTotal > 0.0) {
-                                "${AnalyticsEngine.formatR(trade.rMultiple)} / ${AnalyticsEngine.formatR(netRVal)}"
-                            } else {
-                                AnalyticsEngine.formatR(trade.rMultiple)
-                            },
-                            style = MaterialTheme.typography.headlineSmall.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold),
-                            color = if (trade.rMultiple > 0.0) tradingColors.profit else if (trade.rMultiple < 0.0) tradingColors.loss else outcomeColor,
-                        )
+                        if (trade.hasMonetaryPnl) {
+                            Text("Realized R (Gross / Net)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            val costsTotal = trade.totalTradingCosts()
+                            val netRVal = if (costsTotal > 0.0) trade.effectiveNetR() else trade.rMultiple
+                            Text(
+                                text = if (costsTotal > 0.0) {
+                                    "${AnalyticsEngine.formatR(trade.rMultiple)} / ${AnalyticsEngine.formatR(netRVal)}"
+                                } else {
+                                    AnalyticsEngine.formatR(trade.rMultiple)
+                                },
+                                style = MaterialTheme.typography.headlineSmall.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold),
+                                color = if (trade.rMultiple > 0.0) tradingColors.profit else if (trade.rMultiple < 0.0) tradingColors.loss else outcomeColor,
+                            )
+                        } else {
+                            Text("Achieved R:R", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                text = when (resolvedRr.status) {
+                                    AchievedRrStatus.VALID -> AnalyticsEngine.formatRrRatio(resolvedRr.value)
+                                    AchievedRrStatus.INVALID -> "Invalid ('${resolvedRr.rawText}')"
+                                    AchievedRrStatus.MISSING -> "Missing"
+                                },
+                                style = MaterialTheme.typography.titleLarge.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold),
+                                color = when (resolvedRr.status) {
+                                    AchievedRrStatus.VALID -> if (resolvedRr.isOutlier) tradingColors.breakeven else tradingColors.profit
+                                    AchievedRrStatus.INVALID -> tradingColors.loss
+                                    AchievedRrStatus.MISSING -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
                     }
                 }
 
@@ -267,8 +307,8 @@ fun TradeDetailsScreen(
 
                 // Key Execution Specs Grid
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    MetricMini("Entry Price", String.format(Locale.US, "%.2f", trade.entryPrice))
-                    MetricMini("Avg Exit", String.format(Locale.US, "%.2f", exitSummary.weightedAverageExitPrice ?: trade.exitPrice))
+                    MetricMini("Entry Price", if (trade.entryPrice > 0.0) String.format(Locale.US, "%.2f", trade.entryPrice) else "—")
+                    MetricMini("Avg Exit", (exitSummary.weightedAverageExitPrice ?: trade.exitPrice).takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.2f", it) } ?: "—")
                     MetricMini("Stop Loss", trade.stopLoss?.let { String.format(Locale.US, "%.2f", it) } ?: "—")
                     MetricMini("Take Profit", trade.takeProfit?.let { String.format(Locale.US, "%.2f", it) } ?: "—")
                 }
@@ -288,10 +328,19 @@ fun TradeDetailsScreen(
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     MetricMini("Holding Duration", IstTimeEngine.formatDuration(trade.holdingDurationSeconds))
-                    MetricMini("Initial Risk", AnalyticsEngine.formatCurrency(trade.riskAmount, settings.defaultCurrency))
                     MetricMini(
-                        "Planned R:R",
-                        if (trade.plannedRR > 0.0) String.format(Locale.US, "1 : %.2f", trade.plannedRR) else "—",
+                        "Initial Risk",
+                        if (trade.hasMonetaryPnl || trade.riskAmount > 0.0) AnalyticsEngine.formatCurrency(trade.riskAmount, settings.defaultCurrency) else "—",
+                    )
+                    MetricMini(
+                        "Planned / Achieved R:R",
+                        "${if (trade.plannedRR > 0.0) AnalyticsEngine.formatRrRatio(trade.plannedRR) else "—"} / ${
+                            when (resolvedRr.status) {
+                                AchievedRrStatus.VALID -> AnalyticsEngine.formatRrRatio(resolvedRr.value)
+                                AchievedRrStatus.INVALID -> "Invalid"
+                                AchievedRrStatus.MISSING -> "—"
+                            }
+                        }",
                     )
                 }
             }

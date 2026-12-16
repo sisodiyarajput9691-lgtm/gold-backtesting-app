@@ -1,6 +1,8 @@
 package com.example.data
 
+import com.example.analytics.AchievedRrStatus
 import com.example.analytics.IstTimeEngine
+import com.example.analytics.RiskRewardParser
 import com.example.model.ScreenshotStage
 import com.example.model.SessionKey
 import com.example.model.Strategy
@@ -12,11 +14,12 @@ import com.example.model.TradeScreenshot
 import com.example.model.TradeStatus
 import com.example.model.UserSettings
 import java.util.Locale
+import kotlin.math.abs
 
 /**
  * Handles RFC-4180 CSV import/export (Excel-compatible UTF-8 with BOM),
- * Excel SpreadsheetML (.xls) export, and full JSON backup/restore
- * with IST timestamp validation and duplicate detection.
+ * Excel SpreadsheetML (.xls) export, flexible backtest CSV column mapping,
+ * and full JSON backup/restore with IST timestamp validation and duplicate detection.
  */
 object CsvBackupManager {
 
@@ -29,12 +32,38 @@ object CsvBackupManager {
         "notes", "rule_followed", "tags"
     )
 
+    enum class CsvTargetField(val label: String, val required: Boolean = false) {
+        DATE("Date (IST)", required = true),
+        DAY("Day (Optional)"),
+        RESULT("Result / Outcome", required = true),
+        ENTRY_TIME("Entry Time (IST)"),
+        HOLD_TIME("Hold Time"),
+        EXIT_TIME("Exit Time (IST)"),
+        RTR_ACHIEVE("RTR / Achieved R:R"),
+        INSTRUMENT("Instrument"),
+        STRATEGY("Strategy"),
+        DIRECTION("Direction"),
+        ACTUAL_PNL("Actual P&L ($)"),
+        PLANNED_RR("Planned R:R"),
+    }
+
+    data class CsvColumnMapping(
+        val assignments: Map<CsvTargetField, Int?> = emptyMap(),
+        val autoDetected: Boolean = true,
+        val needsManualMapping: Boolean = false,
+        val missingRequiredFields: List<String> = emptyList(),
+    )
+
     data class ImportRowPreview(
         val rowNumber: Int,
         val trade: Trade?,
         val error: String? = null,
         val duplicateWarning: Boolean = false,
         val rawSummary: String = "",
+        val warning: String? = null,
+        val isMissingValues: Boolean = false,
+        val isInvalidDate: Boolean = false,
+        val isInvalidRr: Boolean = false,
     )
 
     data class CsvImportPreview(
@@ -43,6 +72,13 @@ object CsvBackupManager {
         val validNonDuplicateTrades: List<Trade>,
         val duplicateCount: Int,
         val invalidCount: Int,
+        val delimiterUsed: Char = ',',
+        val columnMapping: CsvColumnMapping = CsvColumnMapping(),
+        val totalRecordsFound: Int = 0,
+        val missingValuesCount: Int = 0,
+        val invalidDateCount: Int = 0,
+        val invalidRrCount: Int = 0,
+        val fileName: String = "",
     )
 
     data class BackupRestorePreview(
@@ -163,127 +199,468 @@ object CsvBackupManager {
         return sb.toString()
     }
 
+    // --- CSV Delimiter & Header Auto-Detection ---
+
+    fun detectDelimiter(cleanedContent: String): Char {
+        val sampleLines = cleanedContent
+            .lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .take(8)
+            .toList()
+        if (sampleLines.isEmpty()) return ','
+
+        val candidates = listOf(',', ';', '\t')
+        var bestDelimiter = ','
+        var bestScore = -1
+
+        for (delim in candidates) {
+            val counts = sampleLines.map { line -> countFieldsOutsideQuotes(line, delim) }
+            val headerCount = counts.firstOrNull() ?: 1
+            if (headerCount >= 2) {
+                val matchingRows = counts.count { it == headerCount }
+                val score = headerCount * 10 + matchingRows * 5
+                if (score > bestScore) {
+                    bestScore = score
+                    bestDelimiter = delim
+                }
+            }
+        }
+        return bestDelimiter
+    }
+
+    private fun countFieldsOutsideQuotes(line: String, delimiter: Char): Int {
+        var inQuotes = false
+        var count = 1
+        var i = 0
+        while (i < line.length) {
+            val c = line[i]
+            if (c == '"') {
+                if (inQuotes && i + 1 < line.length && line[i + 1] == '"') {
+                    i++
+                } else {
+                    inQuotes = !inQuotes
+                }
+            } else if (!inQuotes && c == delimiter) {
+                count++
+            }
+            i++
+        }
+        return count
+    }
+
+    private fun normalizeHeaderKey(header: String): String =
+        header.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
+
+    fun autoDetectColumnMapping(rawHeaders: List<String>): CsvColumnMapping {
+        val normalizedMap = rawHeaders.mapIndexed { idx, h ->
+            normalizeHeaderKey(h) to idx
+        }.toMap()
+
+        fun findCol(vararg aliases: String): Int? {
+            for (alias in aliases) {
+                val key = normalizeHeaderKey(alias)
+                if (normalizedMap.containsKey(key)) return normalizedMap[key]
+            }
+            return null
+        }
+
+        val assignments = linkedMapOf<CsvTargetField, Int?>(
+            CsvTargetField.DATE to findCol("entry_date_ist", "entry_date", "date", "trade_date", "opendate"),
+            CsvTargetField.DAY to findCol("day", "weekday", "day_of_week"),
+            CsvTargetField.RESULT to findCol("status", "result", "outcome", "trade_result"),
+            CsvTargetField.ENTRY_TIME to findCol("entry_time_ist", "entry_time", "open_time", "start_time", "time"),
+            CsvTargetField.HOLD_TIME to findCol("hold_time", "holding_time", "duration", "hold_duration", "holding_duration"),
+            CsvTargetField.EXIT_TIME to findCol("exit_time_ist", "exit_time", "close_time", "end_time"),
+            CsvTargetField.RTR_ACHIEVE to findCol("rtr_achive", "rtr_achieve", "achieved_rr", "rr_achieved", "rtr", "achieved_r", "rtr_ratio"),
+            CsvTargetField.INSTRUMENT to findCol("instrument", "symbol", "pair", "asset"),
+            CsvTargetField.STRATEGY to findCol("strategy", "strategy_name", "system"),
+            CsvTargetField.DIRECTION to findCol("direction", "side", "type", "bias"),
+            CsvTargetField.ACTUAL_PNL to findCol("actual_pnl", "pnl", "profit", "net_pnl", "profit_loss"),
+            CsvTargetField.PLANNED_RR to findCol("planned_rr", "target_rr"),
+        )
+
+        return evaluateColumnMapping(assignments, rawHeaders.size, autoDetected = true)
+    }
+
+    private fun evaluateColumnMapping(
+        assignments: Map<CsvTargetField, Int?>,
+        headerCount: Int,
+        autoDetected: Boolean,
+    ): CsvColumnMapping {
+        val missing = mutableListOf<String>()
+        if (assignments[CsvTargetField.DATE] == null) {
+            missing.add(CsvTargetField.DATE.label)
+        }
+        val hasResultOrPnl = assignments[CsvTargetField.RESULT] != null ||
+            assignments[CsvTargetField.ACTUAL_PNL] != null
+        if (!hasResultOrPnl) {
+            missing.add("Result / Outcome (or Actual P&L)")
+        }
+        val needsManual = headerCount < 2 || missing.isNotEmpty()
+        return CsvColumnMapping(
+            assignments = assignments,
+            autoDetected = autoDetected,
+            needsManualMapping = needsManual,
+            missingRequiredFields = missing,
+        )
+    }
+
+    private val recognizedOutcomeTokens = setOf(
+        "win", "w", "profit", "p", "gain",
+        "loss", "l", "sl", "stoploss",
+        "breakeven", "break_even", "breakeven", "break even", "be",
+        "partial_profit_break_even", "partial_be",
+    )
+
     // --- CSV Import Parsing, Mapping, IST Validation & Duplicate Detection ---
 
     fun parseCsvForPreview(
         csvContent: String,
         existingTrades: List<Trade>,
         settings: UserSettings,
+        customMapping: Map<CsvTargetField, Int?>? = null,
+        fileName: String = "",
+        progressCallback: ((Float) -> Unit)? = null,
     ): CsvImportPreview {
         val cleaned = csvContent.removePrefix("\uFEFF").trim()
         if (cleaned.isEmpty()) {
-            return CsvImportPreview(emptyList(), emptyList(), emptyList(), 0, 0)
+            progressCallback?.invoke(1f)
+            return CsvImportPreview(
+                detectedColumns = emptyList(),
+                rows = emptyList(),
+                validNonDuplicateTrades = emptyList(),
+                duplicateCount = 0,
+                invalidCount = 0,
+                fileName = fileName,
+            )
         }
-        val records = parseCsvRecords(cleaned)
+
+        val delimiter = detectDelimiter(cleaned)
+        val records = parseCsvRecords(cleaned, delimiter)
         if (records.size < 2) {
-            return CsvImportPreview(records.firstOrNull().orEmpty(), emptyList(), emptyList(), 0, 0)
+            progressCallback?.invoke(1f)
+            val headers = records.firstOrNull()?.map { it.trim() }.orEmpty()
+            return CsvImportPreview(
+                detectedColumns = headers,
+                rows = emptyList(),
+                validNonDuplicateTrades = emptyList(),
+                duplicateCount = 0,
+                invalidCount = 0,
+                delimiterUsed = delimiter,
+                columnMapping = evaluateColumnMapping(
+                    autoDetectColumnMapping(headers).assignments,
+                    headers.size,
+                    autoDetected = customMapping == null,
+                ),
+                fileName = fileName,
+            )
         }
 
         val rawHeaders = records.first().map { it.trim() }
         val normalizedMap = rawHeaders.mapIndexed { idx, h ->
-            h.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "") to idx
+            normalizeHeaderKey(h) to idx
         }.toMap()
 
-        fun findCol(vararg aliases: String): Int? {
+        val mapping = if (customMapping != null) {
+            evaluateColumnMapping(customMapping, rawHeaders.size, autoDetected = false)
+        } else {
+            autoDetectColumnMapping(rawHeaders)
+        }
+
+        fun findLegacyCol(vararg aliases: String): Int? {
             for (a in aliases) {
-                val key = a.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
+                val key = normalizeHeaderKey(a)
                 if (normalizedMap.containsKey(key)) return normalizedMap[key]
             }
             return null
         }
 
         val existingKeys = existingTrades.map { duplicateFingerprint(it) }.toMutableSet()
-        val existingCodes = existingTrades.map { it.tradeCode.trim().uppercase(Locale.US) }.filter { it.isNotBlank() }.toSet()
+        val existingCodes = existingTrades
+            .map { it.tradeCode.trim().uppercase(Locale.US) }
+            .filter { it.isNotBlank() }
+            .toMutableSet()
 
         val previews = mutableListOf<ImportRowPreview>()
         val validNonDup = mutableListOf<Trade>()
         var dupCount = 0
         var invalidCount = 0
+        var missingValuesCount = 0
+        var invalidDateCount = 0
+        var invalidRrCount = 0
         var seqCounter = existingTrades.size + 1
 
-        records.drop(1).forEachIndexed { i, cols ->
+        fun nextUniqueTradeCode(): String {
+            while (true) {
+                val candidate = String.format(Locale.US, "GE-%04d", seqCounter++)
+                if (candidate.uppercase(Locale.US) !in existingCodes) {
+                    existingCodes.add(candidate.uppercase(Locale.US))
+                    return candidate
+                }
+            }
+        }
+
+        val dataRows = records.drop(1)
+        val totalDataRows = dataRows.size.coerceAtLeast(1)
+        var nonEmptyRecords = 0
+
+        dataRows.forEachIndexed { i, cols ->
+            if (i % 50 == 0 || i == dataRows.lastIndex) {
+                progressCallback?.invoke(((i + 1).toFloat() / totalDataRows.toFloat()).coerceIn(0f, 1f))
+            }
             val rowNum = i + 2
             if (cols.all { it.isBlank() }) return@forEachIndexed
+            nonEmptyRecords++
 
-            fun cell(vararg aliases: String): String {
-                val idx = findCol(*aliases) ?: return ""
+            fun mappedCell(field: CsvTargetField): String {
+                val idx = mapping.assignments[field] ?: return ""
                 return cols.getOrNull(idx)?.trim() ?: ""
             }
 
-            val rawEntryDate = cell("entry_date_ist", "entry_date", "date", "trade_date")
-            val rawEntryTime = cell("entry_time_ist", "entry_time", "open_time").ifBlank { "09:00:00" }
-            val rawExitDate = cell("exit_date_ist", "exit_date", "close_date").ifBlank { rawEntryDate }
-            val rawExitTime = cell("exit_time_ist", "exit_time", "close_time").ifBlank { rawEntryTime }
+            fun legacyCell(vararg aliases: String): String {
+                val idx = findLegacyCol(*aliases) ?: return ""
+                return cols.getOrNull(idx)?.trim() ?: ""
+            }
+
+            val rawEntryDate = mappedCell(CsvTargetField.DATE)
+            val rawDayLabel = mappedCell(CsvTargetField.DAY)
+            val rawResult = mappedCell(CsvTargetField.RESULT)
+            val rawEntryTime = mappedCell(CsvTargetField.ENTRY_TIME)
+            val rawHoldTime = mappedCell(CsvTargetField.HOLD_TIME)
+            val rawExitTime = mappedCell(CsvTargetField.EXIT_TIME)
+            val rawRtrAchieve = mappedCell(CsvTargetField.RTR_ACHIEVE)
+            val rawActualPnl = mappedCell(CsvTargetField.ACTUAL_PNL)
+            val rawExitDate = legacyCell("exit_date_ist", "exit_date", "close_date")
 
             val normEntryDate = IstTimeEngine.normalizeDateString(rawEntryDate)
-            val normExitDate = IstTimeEngine.normalizeDateString(rawExitDate)
-            val normEntryTime = IstTimeEngine.normalizeTimeString(rawEntryTime)
-            val normExitTime = IstTimeEngine.normalizeTimeString(rawExitTime)
-
-            if (normEntryDate == null || normExitDate == null || normEntryTime == null || normExitTime == null) {
+            if (rawEntryDate.isBlank()) {
+                missingValuesCount++
+                invalidDateCount++
                 invalidCount++
                 previews.add(
                     ImportRowPreview(
                         rowNumber = rowNum,
                         trade = null,
-                        error = "Invalid IST date/time format (entry='$rawEntryDate $rawEntryTime', exit='$rawExitDate $rawExitTime')",
+                        error = "Missing trade DATE",
+                        rawSummary = cols.take(5).joinToString(" | "),
+                        isMissingValues = true,
+                        isInvalidDate = true,
+                    )
+                )
+                return@forEachIndexed
+            }
+            if (normEntryDate == null) {
+                invalidDateCount++
+                invalidCount++
+                previews.add(
+                    ImportRowPreview(
+                        rowNumber = rowNum,
+                        trade = null,
+                        error = "Invalid IST date '$rawEntryDate'",
+                        rawSummary = cols.take(5).joinToString(" | "),
+                        isInvalidDate = true,
+                    )
+                )
+                return@forEachIndexed
+            }
+
+            val normExitDate = if (rawExitDate.isNotBlank()) {
+                val parsed = IstTimeEngine.normalizeDateString(rawExitDate)
+                if (parsed == null) {
+                    invalidDateCount++
+                    invalidCount++
+                    previews.add(
+                        ImportRowPreview(
+                            rowNumber = rowNum,
+                            trade = null,
+                            error = "Invalid exit date '$rawExitDate'",
+                            rawSummary = cols.take(5).joinToString(" | "),
+                            isInvalidDate = true,
+                        )
+                    )
+                    return@forEachIndexed
+                }
+                parsed
+            } else {
+                normEntryDate
+            }
+
+            val entryTimeColumnMapped = mapping.assignments[CsvTargetField.ENTRY_TIME] != null
+            if (entryTimeColumnMapped && rawEntryTime.isBlank()) {
+                missingValuesCount++
+                invalidCount++
+                previews.add(
+                    ImportRowPreview(
+                        rowNumber = rowNum,
+                        trade = null,
+                        error = "Missing ENTRY TIME",
+                        rawSummary = cols.take(5).joinToString(" | "),
+                        isMissingValues = true,
+                    )
+                )
+                return@forEachIndexed
+            }
+
+            val entryHms = if (rawEntryTime.isBlank()) {
+                Triple(9, 0, 0)
+            } else {
+                IstTimeEngine.parseFlexibleCsvTimeToHms(rawEntryTime)
+            }
+            if (entryHms == null) {
+                invalidCount++
+                previews.add(
+                    ImportRowPreview(
+                        rowNumber = rowNum,
+                        trade = null,
+                        error = "Invalid ENTRY TIME '$rawEntryTime'",
+                        rawSummary = cols.take(5).joinToString(" | "),
+                    )
+                )
+                return@forEachIndexed
+            }
+            val entryTimeCanonical = String.format(Locale.US, "%02d:%02d:%02d", entryHms.first, entryHms.second, entryHms.third)
+            val entryIst = IstTimeEngine.parseIstDateTime(normEntryDate, entryTimeCanonical)
+            if (entryIst == null) {
+                invalidCount++
+                previews.add(
+                    ImportRowPreview(
+                        rowNumber = rowNum,
+                        trade = null,
+                        error = "Unable to resolve IST entry timestamp ($normEntryDate $entryTimeCanonical)",
                         rawSummary = cols.take(5).joinToString(" | "),
                     )
                 )
                 return@forEachIndexed
             }
 
-            val entryIst = IstTimeEngine.parseIstDateTime(normEntryDate, normEntryTime)
-            val exitIst = IstTimeEngine.parseIstDateTime(normExitDate, normExitTime)
-            if (entryIst == null || exitIst == null) {
+            val holdSec = if (rawHoldTime.isNotBlank()) {
+                val parsedHold = IstTimeEngine.parseHoldDurationSeconds(rawHoldTime)
+                if (parsedHold == null) {
+                    invalidCount++
+                    previews.add(
+                        ImportRowPreview(
+                            rowNumber = rowNum,
+                            trade = null,
+                            error = "Invalid HOLD TIME '$rawHoldTime'",
+                            rawSummary = cols.take(5).joinToString(" | "),
+                        )
+                    )
+                    return@forEachIndexed
+                }
+                parsedHold
+            } else null
+
+            val exitIst = if (rawExitTime.isNotBlank()) {
+                val exitHms = IstTimeEngine.parseFlexibleCsvTimeToHms(rawExitTime)
+                if (exitHms == null) {
+                    invalidCount++
+                    previews.add(
+                        ImportRowPreview(
+                            rowNumber = rowNum,
+                            trade = null,
+                            error = "Invalid EXIT TIME '$rawExitTime'",
+                            rawSummary = cols.take(5).joinToString(" | "),
+                        )
+                    )
+                    return@forEachIndexed
+                }
+                val exitTimeCanonical = String.format(Locale.US, "%02d:%02d:%02d", exitHms.first, exitHms.second, exitHms.third)
+                val sameDayCandidate = IstTimeEngine.parseIstDateTime(normExitDate, exitTimeCanonical)
+                if (sameDayCandidate == null) {
+                    invalidCount++
+                    previews.add(
+                        ImportRowPreview(
+                            rowNumber = rowNum,
+                            trade = null,
+                            error = "Unable to resolve IST exit timestamp",
+                            rawSummary = cols.take(5).joinToString(" | "),
+                        )
+                    )
+                    return@forEachIndexed
+                }
+                if (sameDayCandidate.epochMillis < entryIst.epochMillis) {
+                    // Check if overnight rollover aligns with explicit Hold Time when exit date column wasn't supplied
+                    val overnightCandidate = if (rawExitDate.isBlank() && holdSec != null && holdSec > 0L) {
+                        val nextDay = IstTimeEngine.addDaysToIstDate(normEntryDate, 1)
+                        IstTimeEngine.parseIstDateTime(nextDay, exitTimeCanonical)?.takeIf { ov ->
+                            abs((ov.epochMillis - entryIst.epochMillis) / 1000L - holdSec) <= 120L
+                        }
+                    } else null
+
+                    if (overnightCandidate == null) {
+                        invalidCount++
+                        previews.add(
+                            ImportRowPreview(
+                                rowNumber = rowNum,
+                                trade = null,
+                                error = "Exit timestamp (${sameDayCandidate.dateString} ${sameDayCandidate.time12Hour} IST) is earlier than entry timestamp",
+                                rawSummary = cols.take(5).joinToString(" | "),
+                            )
+                        )
+                        return@forEachIndexed
+                    }
+                    overnightCandidate
+                } else {
+                    sameDayCandidate
+                }
+            } else if (holdSec != null) {
+                IstTimeEngine.addSecondsToIst(entryIst, holdSec)
+            } else {
+                entryIst
+            }
+
+            // Monetary vs Non-Monetary detection
+            val parsedActualPnl: Double? = if (rawActualPnl.isNotBlank()) {
+                val p = rawActualPnl.toDoubleOrNull()
+                if (p == null || !p.isFinite()) {
+                    invalidCount++
+                    previews.add(
+                        ImportRowPreview(
+                            rowNumber = rowNum,
+                            trade = null,
+                            error = "Invalid numeric actual_pnl '$rawActualPnl'",
+                            rawSummary = cols.take(5).joinToString(" | "),
+                        )
+                    )
+                    return@forEachIndexed
+                }
+                p
+            } else null
+
+            val hasMonetaryPnl = parsedActualPnl != null
+            val actualPnl = parsedActualPnl ?: 0.0
+
+            val normalizedResultToken = rawResult.trim().lowercase(Locale.US).replace("-", "_")
+            if (rawResult.isBlank() && !hasMonetaryPnl) {
+                missingValuesCount++
                 invalidCount++
                 previews.add(
                     ImportRowPreview(
                         rowNumber = rowNum,
                         trade = null,
-                        error = "Unable to parse IST timestamps",
+                        error = "Missing trade RESULT (PROFIT / WIN / LOSS / BREAKEVEN)",
+                        rawSummary = cols.take(5).joinToString(" | "),
+                        isMissingValues = true,
+                    )
+                )
+                return@forEachIndexed
+            }
+            if (rawResult.isNotBlank() && normalizedResultToken !in recognizedOutcomeTokens) {
+                invalidCount++
+                previews.add(
+                    ImportRowPreview(
+                        rowNumber = rowNum,
+                        trade = null,
+                        error = "Unrecognized trade RESULT '$rawResult'",
                         rawSummary = cols.take(5).joinToString(" | "),
                     )
                 )
                 return@forEachIndexed
             }
 
-            if (exitIst.epochMillis < entryIst.epochMillis) {
-                invalidCount++
-                previews.add(
-                    ImportRowPreview(
-                        rowNumber = rowNum,
-                        trade = null,
-                        error = "Exit timestamp (${exitIst.dateString} ${exitIst.time12Hour} IST) is earlier than entry timestamp",
-                        rawSummary = cols.take(5).joinToString(" | "),
-                    )
-                )
-                return@forEachIndexed
-            }
-
-            val actualPnl = cell("actual_pnl", "pnl", "profit", "net_pnl").toDoubleOrNull()
-            val entryPrice = cell("entry_price", "open_price").toDoubleOrNull() ?: 0.0
-            val exitPrice = cell("exit_price", "close_price").toDoubleOrNull() ?: 0.0
-            if (actualPnl == null) {
-                invalidCount++
-                previews.add(
-                    ImportRowPreview(
-                        rowNumber = rowNum,
-                        trade = null,
-                        error = "Missing or invalid numeric actual_pnl value",
-                        rawSummary = cols.take(5).joinToString(" | "),
-                    )
-                )
-                return@forEachIndexed
-            }
-
-            val riskAmount = cell("risk_amount", "risk").toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
-            val rMultiple = cell("r_multiple", "r", "result_r").toDoubleOrNull()
-                ?: if (riskAmount > 0.0) actualPnl / riskAmount else 0.0
-
-            val rawStatus = cell("status", "result", "outcome")
-            val status = if (rawStatus.isNotBlank()) {
-                TradeStatus.fromString(rawStatus)
+            val status = if (rawResult.isNotBlank()) {
+                TradeStatus.fromString(rawResult)
             } else {
                 when {
                     actualPnl > 0.0 -> TradeStatus.WIN
@@ -292,30 +669,92 @@ object CsvBackupManager {
                 }
             }
 
-            val direction = TradeDirection.fromString(cell("direction", "side", "type"))
-            val rawSession = cell("session", "session_name")
+            val entryPrice = legacyCell("entry_price", "open_price").toDoubleOrNull() ?: 0.0
+            val exitPrice = legacyCell("exit_price", "close_price").toDoubleOrNull() ?: 0.0
+            val riskAmount = legacyCell("risk_amount", "risk").toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+            val rawLegacyRMult = legacyCell("r_multiple", "r", "result_r").toDoubleOrNull()
+            val rawLegacyRealizedRr = legacyCell("realized_rr").toDoubleOrNull()
+
+            // Parse Achieved R:R strictly without guessing or discarding the valid trade row
+            val rtrColMapped = mapping.assignments[CsvTargetField.RTR_ACHIEVE] != null
+            val parsedRtr = if (rtrColMapped || rawRtrAchieve.isNotBlank()) {
+                RiskRewardParser.parseAchievedRr(rawRtrAchieve)
+            } else if (rawLegacyRealizedRr != null && rawLegacyRealizedRr > 0.0) {
+                RiskRewardParser.parseAchievedRr("1:$rawLegacyRealizedRr")
+            } else {
+                RiskRewardParser.parseAchievedRr("")
+            }
+
+            var rowMissingFlag = false
+            var rowInvalidRrFlag = false
+            val rowWarnings = mutableListOf<String>()
+
+            when (parsedRtr.status) {
+                AchievedRrStatus.MISSING -> {
+                    if (rtrColMapped) {
+                        missingValuesCount++
+                        rowMissingFlag = true
+                    }
+                }
+                AchievedRrStatus.INVALID -> {
+                    invalidRrCount++
+                    rowInvalidRrFlag = true
+                    rowWarnings.add(parsedRtr.warningNote ?: "Malformed R:R '${parsedRtr.rawText}'")
+                }
+                AchievedRrStatus.VALID -> {
+                    if (parsedRtr.isOutlier && parsedRtr.warningNote != null) {
+                        rowWarnings.add(parsedRtr.warningNote)
+                    }
+                }
+            }
+
+            if (rawDayLabel.isNotBlank()) {
+                val expectedDay = IstTimeEngine.weekdayName(entryIst.dayOfWeekMon1)
+                if (!expectedDay.equals(rawDayLabel.trim(), ignoreCase = true) &&
+                    !IstTimeEngine.weekdayShort(entryIst.dayOfWeekMon1).equals(rawDayLabel.trim(), ignoreCase = true)
+                ) {
+                    rowWarnings.add("CSV Day '$rawDayLabel' differs from IST ${expectedDay}")
+                }
+            }
+
+            val rMultiple = rawLegacyRMult
+                ?: if (hasMonetaryPnl && riskAmount > 0.0) actualPnl / riskAmount else (parsedRtr.value ?: 0.0)
+            val realizedRrVal = parsedRtr.value ?: rawLegacyRealizedRr ?: 0.0
+            val confirmedNetR: Double? = rawLegacyRMult
+                ?: if (hasMonetaryPnl && riskAmount > 0.0) actualPnl / riskAmount else null
+
+            val rawDir = mappedCell(CsvTargetField.DIRECTION)
+            val direction = if (rawDir.isNotBlank()) TradeDirection.fromString(rawDir) else TradeDirection.BUY
+
+            val rawSession = legacyCell("session", "session_name")
             val session = if (rawSession.isNotBlank()) {
                 SessionKey.fromString(rawSession).code
             } else {
                 IstTimeEngine.detectSessionForIstMinute(entryIst.minuteOfDay, settings).code
             }
 
-            val code = cell("trade_id", "trade_code", "id").ifBlank {
-                String.format(Locale.US, "GE-%04d", seqCounter++)
-            }
-            val durationSec = IstTimeEngine.calculateHoldingDurationSeconds(entryIst.epochMillis, exitIst.epochMillis)
+            val explicitCode = legacyCell("trade_id", "trade_code", "id")
+            val code = explicitCode.ifBlank { nextUniqueTradeCode() }
+            val durationSec = holdSec ?: IstTimeEngine.calculateHoldingDurationSeconds(entryIst.epochMillis, exitIst.epochMillis)
             val overnight = IstTimeEngine.isOvernightIst(entryIst.epochMillis, exitIst.epochMillis)
-            val ruleFollowedRaw = cell("rule_followed", "rules_followed").lowercase(Locale.US)
+            val ruleFollowedRaw = legacyCell("rule_followed", "rules_followed").lowercase(Locale.US)
             val ruleFollowed = !(ruleFollowedRaw == "no" || ruleFollowedRaw == "false" || ruleFollowedRaw == "0")
-            val tags = cell("tags").split(";", "|").map { it.trim() }.filter { it.isNotBlank() }.take(15)
+            val tags = legacyCell("tags").split(";", "|").map { it.trim() }.filter { it.isNotBlank() }.take(15)
 
             val trade = Trade(
                 tradeCode = code,
-                instrument = cell("instrument", "symbol", "pair").ifBlank { settings.defaultInstrument },
-                strategyName = cell("strategy", "strategy_name").ifBlank { "Imported Strategy" },
-                setupName = cell("setup", "setup_name"),
+                instrument = mappedCell(CsvTargetField.INSTRUMENT).ifBlank { settings.defaultInstrument },
+                strategyName = mappedCell(CsvTargetField.STRATEGY).ifBlank {
+                    legacyCell("setup", "setup_name").ifBlank { "XAUUSD Backtest" }
+                },
+                setupName = legacyCell("setup", "setup_name"),
                 direction = direction.name,
                 status = status.name,
+                lifecycleStatus = if (status == TradeStatus.BREAKEVEN) {
+                    TradeLifecycleStatus.BREAK_EVEN.name
+                } else {
+                    TradeLifecycleStatus.CLOSED.name
+                },
                 entryEpochMillis = entryIst.epochMillis,
                 exitEpochMillis = exitIst.epochMillis,
                 entryDateIst = entryIst.dateString,
@@ -326,49 +765,74 @@ object CsvBackupManager {
                 overnightTrade = overnight,
                 entryPrice = entryPrice,
                 exitPrice = exitPrice,
-                stopLoss = cell("stop_loss", "sl").toDoubleOrNull(),
-                takeProfit = cell("take_profit", "tp").toDoubleOrNull(),
-                mfe = cell("mfe").toDoubleOrNull(),
-                mae = cell("mae").toDoubleOrNull(),
+                stopLoss = legacyCell("stop_loss", "sl").toDoubleOrNull(),
+                takeProfit = legacyCell("take_profit", "tp").toDoubleOrNull(),
+                mfe = legacyCell("mfe").toDoubleOrNull(),
+                mae = legacyCell("mae").toDoubleOrNull(),
                 riskAmount = riskAmount,
-                riskPercent = cell("risk_percent", "risk_pct").toDoubleOrNull() ?: settings.defaultRiskPercent,
-                rewardAmount = cell("reward_amount", "reward").toDoubleOrNull() ?: 0.0,
+                riskPercent = legacyCell("risk_percent", "risk_pct").toDoubleOrNull() ?: settings.defaultRiskPercent,
+                rewardAmount = legacyCell("reward_amount", "reward").toDoubleOrNull() ?: 0.0,
                 actualPnl = actualPnl,
                 rMultiple = rMultiple,
-                plannedRR = cell("planned_rr").toDoubleOrNull() ?: 0.0,
-                realizedRR = cell("realized_rr").toDoubleOrNull() ?: rMultiple,
+                plannedRR = mappedCell(CsvTargetField.PLANNED_RR).toDoubleOrNull() ?: 0.0,
+                realizedRR = realizedRrVal,
                 sessionName = session,
-                entryReason = cell("entry_reason"),
-                exitReason = cell("exit_reason"),
-                notes = cell("notes", "comment"),
+                entryReason = legacyCell("entry_reason"),
+                exitReason = legacyCell("exit_reason"),
+                notes = legacyCell("notes", "comment"),
                 ruleFollowed = ruleFollowed,
                 tags = tags,
+                achievedRrRaw = parsedRtr.rawText,
+                achievedRrValue = parsedRtr.value,
+                achievedRrStatus = parsedRtr.status.name,
+                netRValue = confirmedNetR,
+                hasMonetaryPnl = hasMonetaryPnl,
+                originalResultText = rawResult.ifBlank { status.name },
             )
 
             val fp = duplicateFingerprint(trade)
-            val isDup = fp in existingKeys || trade.tradeCode.trim().uppercase(Locale.US) in existingCodes
+            val isExplicitCodeDup = explicitCode.isNotBlank() && explicitCode.uppercase(Locale.US) in existingCodes
+            val isDup = fp in existingKeys || isExplicitCodeDup
             if (isDup) {
                 dupCount++
             } else {
                 existingKeys.add(fp)
+                if (explicitCode.isNotBlank()) existingCodes.add(explicitCode.uppercase(Locale.US))
                 validNonDup.add(trade)
+            }
+
+            val valueSummary = if (hasMonetaryPnl) {
+                "${trade.direction} · ${trade.actualPnl}"
+            } else {
+                "${trade.status} · R:R ${parsedRtr.rawText.ifBlank { "—" }}"
             }
             previews.add(
                 ImportRowPreview(
                     rowNumber = rowNum,
                     trade = trade,
                     duplicateWarning = isDup,
-                    rawSummary = "${trade.tradeCode} · ${trade.entryDateIst} ${entryIst.time12Hour} IST · ${trade.direction} · ${trade.actualPnl}",
+                    rawSummary = "${trade.tradeCode} · ${IstTimeEngine.formatDateDdMmYyyy(trade.entryDateIst)} ${entryIst.time12Hour} IST · $valueSummary",
+                    warning = rowWarnings.takeIf { it.isNotEmpty() }?.joinToString("; "),
+                    isMissingValues = rowMissingFlag,
+                    isInvalidRr = rowInvalidRrFlag,
                 )
             )
         }
 
+        progressCallback?.invoke(1f)
         return CsvImportPreview(
             detectedColumns = rawHeaders,
             rows = previews,
             validNonDuplicateTrades = validNonDup,
             duplicateCount = dupCount,
             invalidCount = invalidCount,
+            delimiterUsed = delimiter,
+            columnMapping = mapping,
+            totalRecordsFound = nonEmptyRecords,
+            missingValuesCount = missingValuesCount,
+            invalidDateCount = invalidDateCount,
+            invalidRrCount = invalidRrCount,
+            fileName = fileName,
         )
     }
 
@@ -456,6 +920,13 @@ object CsvBackupManager {
                 "emotionalState" to t.emotionalState,
                 "ruleFollowed" to t.ruleFollowed,
                 "tags" to t.tags,
+                "achievedRrRaw" to t.achievedRrRaw,
+                "achievedRrValue" to t.achievedRrValue,
+                "achievedRrStatus" to t.achievedRrStatus,
+                "netRValue" to t.netRValue,
+                "hasMonetaryPnl" to t.hasMonetaryPnl,
+                "originalResultText" to t.originalResultText,
+                "importBatchId" to t.importBatchId,
                 "exits" to t.exits.map { ex ->
                     linkedMapOf<String, Any?>(
                         "sequenceOrder" to ex.sequenceOrder,
@@ -661,6 +1132,13 @@ object CsvBackupManager {
                     emotionalState = obj.str("emotionalState", "Calm"),
                     ruleFollowed = obj.bool("ruleFollowed", true),
                     tags = tags,
+                    achievedRrRaw = obj.str("achievedRrRaw", ""),
+                    achievedRrValue = obj.optDbl("achievedRrValue"),
+                    achievedRrStatus = obj.str("achievedRrStatus", ""),
+                    netRValue = obj.optDbl("netRValue"),
+                    hasMonetaryPnl = obj.bool("hasMonetaryPnl", true),
+                    originalResultText = obj.str("originalResultText", ""),
+                    importBatchId = obj.str("importBatchId", ""),
                     exits = parsedExits,
                     screenshots = parsedShots,
                 )
@@ -877,8 +1355,11 @@ object CsvBackupManager {
         }
     }
 
-    fun duplicateFingerprint(t: Trade): String =
+    fun duplicateFingerprint(t: Trade): String = if (t.hasMonetaryPnl) {
         "${t.instrument.uppercase(Locale.US)}|${t.entryEpochMillis}|${t.exitEpochMillis}|${t.direction}|${String.format(Locale.US, "%.2f", t.entryPrice)}|${String.format(Locale.US, "%.2f", t.actualPnl)}"
+    } else {
+        "NM|${t.instrument.uppercase(Locale.US)}|${t.entryEpochMillis}|${t.exitEpochMillis}|${t.status}|${t.strategyName.uppercase(Locale.US)}|${t.achievedRrRaw.trim()}"
+    }
 
     private fun escapeCsvField(field: String): String {
         val needsQuotes = field.contains(',') || field.contains('"') || field.contains('\n') || field.contains('\r')
@@ -889,7 +1370,7 @@ object CsvBackupManager {
         }
     }
 
-    private fun parseCsvRecords(input: String): List<List<String>> {
+    private fun parseCsvRecords(input: String, delimiter: Char = ','): List<List<String>> {
         val records = mutableListOf<List<String>>()
         val currentRow = mutableListOf<String>()
         val currentField = StringBuilder()
@@ -911,7 +1392,7 @@ object CsvBackupManager {
             } else {
                 when (c) {
                     '"' -> inQuotes = true
-                    ',' -> {
+                    delimiter -> {
                         currentRow.add(currentField.toString())
                         currentField.clear()
                     }

@@ -52,8 +52,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.analytics.AchievedRrStatus
 import com.example.analytics.AnalyticsEngine
 import com.example.analytics.IstTimeEngine
+import com.example.analytics.RiskRewardParser
 import com.example.model.DateRangeFilter
 import com.example.model.SessionKey
 import com.example.model.Trade
@@ -284,8 +286,25 @@ fun TradeHistoryScreen(
                     DetailKV("Entry / Exit Price", "${t.entryPrice} → ${t.exitPrice}")
                     DetailKV("SL / TP", "${t.stopLoss ?: "—"} / ${t.takeProfit ?: "—"}")
                     DetailKV("MFE / MAE", "${t.mfe ?: "—"} / ${t.mae ?: "—"}")
-                    DetailKV("Actual P&L / R", "${AnalyticsEngine.formatCurrency(t.actualPnl, currency, true)} (${AnalyticsEngine.formatR(t.rMultiple)})")
-                    DetailKV("Planned / Realized R:R", "${t.plannedRR} / ${t.realizedRR}")
+                    val dlgRr = RiskRewardParser.resolveTradeAchievedRr(t)
+                    DetailKV(
+                        "Actual P&L / R",
+                        if (t.hasMonetaryPnl) {
+                            "${AnalyticsEngine.formatCurrency(t.actualPnl, currency, true)} (${AnalyticsEngine.formatR(t.rMultiple)})"
+                        } else {
+                            "Non-monetary P&L (R:R Only)"
+                        },
+                    )
+                    DetailKV(
+                        "Planned / Achieved R:R",
+                        "${if (t.plannedRR > 0.0) AnalyticsEngine.formatRrRatio(t.plannedRR) else "—"} / ${
+                            when (dlgRr.status) {
+                                AchievedRrStatus.VALID -> AnalyticsEngine.formatRrRatio(dlgRr.value)
+                                AchievedRrStatus.INVALID -> "Invalid ('${dlgRr.rawText}')"
+                                AchievedRrStatus.MISSING -> "Missing"
+                            }
+                        }",
+                    )
                     DetailKV("Rule Followed", if (t.ruleFollowed) "Yes" else "No")
                     if (t.entryReason.isNotBlank()) DetailKV("Entry Reason", t.entryReason)
                     if (t.exitReason.isNotBlank()) DetailKV("Exit Reason", t.exitReason)
@@ -324,7 +343,8 @@ fun TradeHistoryScreen(
             title = { Text("Delete Trade ${t.tradeCode}?") },
             text = {
                 val entry12h = IstTimeEngine.formatStoredTime12Hour(t.entryTimeIst, t.entryEpochMillis)
-                Text("This permanently removes ${t.tradeCode} (${t.entryDateIst} $entry12h IST, ${AnalyticsEngine.formatCurrency(t.actualPnl, currency, true)}) and immediately updates all analytics.")
+                val summaryTag = if (t.hasMonetaryPnl) AnalyticsEngine.formatCurrency(t.actualPnl, currency, true) else t.statusEnum().label
+                Text("This permanently removes ${t.tradeCode} (${t.entryDateIst} $entry12h IST, $summaryTag) and immediately updates all analytics.")
             },
             confirmButton = {
                 Button(
@@ -353,7 +373,9 @@ private fun TradeLedgerCard(
     val tradingColors = LocalTradingColors.current
     val classification = trade.classificationEnum()
     val (statusColor, statusContainer) = classificationColors(classification, tradingColors)
+    val resolvedRr = remember(trade) { RiskRewardParser.resolveTradeAchievedRr(trade) }
     val pnlColor = when {
+        !trade.hasMonetaryPnl -> statusColor
         trade.actualPnl > 0.0 -> tradingColors.profit
         trade.actualPnl < 0.0 -> tradingColors.loss
         else -> statusColor
@@ -399,19 +421,47 @@ private fun TradeLedgerCard(
                     }
                 }
                 Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = AnalyticsEngine.formatCurrency(trade.actualPnl, currencyCode, true),
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontFamily = MonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        color = pnlColor,
-                    )
-                    Text(
-                        text = AnalyticsEngine.formatR(trade.rMultiple),
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    if (trade.hasMonetaryPnl) {
+                        Text(
+                            text = AnalyticsEngine.formatCurrency(trade.actualPnl, currencyCode, true),
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontFamily = MonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = pnlColor,
+                        )
+                        Text(
+                            text = AnalyticsEngine.formatR(trade.rMultiple),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        Text(
+                            text = when (resolvedRr.status) {
+                                AchievedRrStatus.VALID -> AnalyticsEngine.formatRrRatio(resolvedRr.value)
+                                AchievedRrStatus.INVALID -> "Invalid R:R"
+                                AchievedRrStatus.MISSING -> "R:R Missing"
+                            },
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontFamily = MonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = when (resolvedRr.status) {
+                                AchievedRrStatus.VALID -> if (resolvedRr.isOutlier) tradingColors.breakeven else tradingColors.profit
+                                AchievedRrStatus.INVALID -> tradingColors.loss
+                                AchievedRrStatus.MISSING -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                        Text(
+                            text = if (resolvedRr.status == AchievedRrStatus.INVALID && resolvedRr.rawText.isNotBlank()) {
+                                "'${resolvedRr.rawText}' · R:R Only"
+                            } else {
+                                "R:R Only"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
 

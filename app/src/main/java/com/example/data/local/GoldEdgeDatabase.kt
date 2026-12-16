@@ -18,6 +18,7 @@ import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.model.BreakevenMode
+import com.example.model.CsvImportHistory
 import com.example.model.ExtractionRecord
 import com.example.model.ScreenshotStage
 import com.example.model.SessionKey
@@ -116,6 +117,13 @@ data class TradeEntity(
     val tags: List<String>,
     val createdAtMillis: Long,
     val updatedAtMillis: Long,
+    val achievedRrRaw: String = "",
+    val achievedRrValue: Double? = null,
+    val achievedRrStatus: String = "",
+    val netRValue: Double? = null,
+    val hasMonetaryPnl: Boolean = true,
+    val originalResultText: String = "",
+    val importBatchId: String = "",
 ) {
     fun toDomain(
         exits: List<TradeExit> = emptyList(),
@@ -183,6 +191,13 @@ data class TradeEntity(
         tradeNoteItems = tradeNoteItems.sortedBy { it.createdAtMillis },
         createdAtMillis = createdAtMillis,
         updatedAtMillis = updatedAtMillis,
+        achievedRrRaw = achievedRrRaw,
+        achievedRrValue = achievedRrValue,
+        achievedRrStatus = achievedRrStatus,
+        netRValue = netRValue,
+        hasMonetaryPnl = hasMonetaryPnl,
+        originalResultText = originalResultText,
+        importBatchId = importBatchId,
     )
 
     companion object {
@@ -254,6 +269,13 @@ data class TradeEntity(
                 tags = trade.tags.map { it.trim() }.filter { it.isNotBlank() }.take(15),
                 createdAtMillis = createdAt,
                 updatedAtMillis = updatedAt,
+                achievedRrRaw = trade.achievedRrRaw.trim().take(80),
+                achievedRrValue = trade.achievedRrValue?.takeIf { it.isFinite() },
+                achievedRrStatus = trade.achievedRrStatus.trim().take(24),
+                netRValue = trade.netRValue?.takeIf { it.isFinite() },
+                hasMonetaryPnl = trade.hasMonetaryPnl,
+                originalResultText = trade.originalResultText.trim().take(60),
+                importBatchId = trade.importBatchId.trim().take(128),
             )
         }
     }
@@ -803,6 +825,69 @@ interface ScreenshotExtractionCacheDao {
     suspend fun clearAll()
 }
 
+@Entity(
+    tableName = "csv_import_history",
+    indices = [
+        Index(value = ["importedAtEpochMillis"]),
+    ],
+)
+data class CsvImportHistoryEntity(
+    @PrimaryKey val id: String,
+    val fileName: String,
+    val importedAtEpochMillis: Long,
+    val importedDateIst: String,
+    val importedTimeIst: String,
+    val totalRowsFound: Int,
+    val importedCount: Int,
+    val skippedDuplicatesCount: Int,
+    val invalidCount: Int,
+    val status: String,
+    val notes: String,
+) {
+    fun toDomain(): CsvImportHistory = CsvImportHistory(
+        id = id,
+        fileName = fileName,
+        importedAtEpochMillis = importedAtEpochMillis,
+        importedDateIst = importedDateIst,
+        importedTimeIst = importedTimeIst,
+        totalRowsFound = totalRowsFound,
+        importedCount = importedCount,
+        skippedDuplicatesCount = skippedDuplicatesCount,
+        invalidCount = invalidCount,
+        status = status,
+        notes = notes,
+    )
+
+    companion object {
+        fun fromDomain(history: CsvImportHistory, resolvedId: String, now: Long): CsvImportHistoryEntity =
+            CsvImportHistoryEntity(
+                id = resolvedId,
+                fileName = history.fileName.trim().take(240).ifBlank { "import.csv" },
+                importedAtEpochMillis = history.importedAtEpochMillis.takeIf { it > 0L } ?: now,
+                importedDateIst = history.importedDateIst.trim().take(20),
+                importedTimeIst = history.importedTimeIst.trim().take(20),
+                totalRowsFound = history.totalRowsFound.coerceAtLeast(0),
+                importedCount = history.importedCount.coerceAtLeast(0),
+                skippedDuplicatesCount = history.skippedDuplicatesCount.coerceAtLeast(0),
+                invalidCount = history.invalidCount.coerceAtLeast(0),
+                status = history.status.trim().take(32).ifBlank { "COMPLETED" },
+                notes = history.notes.trim().take(500),
+            )
+    }
+}
+
+@Dao
+interface CsvImportHistoryDao {
+    @Query("SELECT * FROM csv_import_history ORDER BY importedAtEpochMillis DESC")
+    fun observeAllHistory(): Flow<List<CsvImportHistoryEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertHistory(entry: CsvImportHistoryEntity)
+
+    @Query("SELECT COUNT(*) FROM csv_import_history")
+    suspend fun getHistoryCount(): Int
+}
+
 @Database(
     entities = [
         TradeEntity::class,
@@ -813,8 +898,9 @@ interface ScreenshotExtractionCacheDao {
         StrategyEntity::class,
         UserSettingsEntity::class,
         ScreenshotExtractionCacheEntity::class,
+        CsvImportHistoryEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 @TypeConverters(GoldEdgeTypeConverters::class)
@@ -827,6 +913,7 @@ abstract class GoldEdgeDatabase : RoomDatabase() {
     abstract fun strategyDao(): StrategyDao
     abstract fun userSettingsDao(): UserSettingsDao
     abstract fun screenshotExtractionCacheDao(): ScreenshotExtractionCacheDao
+    abstract fun csvImportHistoryDao(): CsvImportHistoryDao
 
     companion object {
         private const val DATABASE_NAME = "gold_edge_backtesting.db"
@@ -985,6 +1072,43 @@ abstract class GoldEdgeDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Safe non-destructive migration from v4 to v5.
+         * Adds achieved R:R status/raw tracking, non-monetary CSV flag, and csv_import_history audit log
+         * while preserving 100% of existing trades, partial exits, screenshots, strategies, and settings.
+         */
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE trades ADD COLUMN achievedRrRaw TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE trades ADD COLUMN achievedRrValue REAL")
+                db.execSQL("ALTER TABLE trades ADD COLUMN achievedRrStatus TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE trades ADD COLUMN netRValue REAL")
+                db.execSQL("ALTER TABLE trades ADD COLUMN hasMonetaryPnl INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE trades ADD COLUMN originalResultText TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE trades ADD COLUMN importBatchId TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `csv_import_history` (
+                        `id` TEXT NOT NULL,
+                        `fileName` TEXT NOT NULL,
+                        `importedAtEpochMillis` INTEGER NOT NULL,
+                        `importedDateIst` TEXT NOT NULL,
+                        `importedTimeIst` TEXT NOT NULL,
+                        `totalRowsFound` INTEGER NOT NULL,
+                        `importedCount` INTEGER NOT NULL,
+                        `skippedDuplicatesCount` INTEGER NOT NULL,
+                        `invalidCount` INTEGER NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `notes` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_csv_import_history_importedAtEpochMillis` ON `csv_import_history` (`importedAtEpochMillis`)")
+            }
+        }
+
         @Volatile
         private var instance: GoldEdgeDatabase? = null
 
@@ -995,7 +1119,7 @@ abstract class GoldEdgeDatabase : RoomDatabase() {
                     GoldEdgeDatabase::class.java,
                     DATABASE_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { instance = it }
             }

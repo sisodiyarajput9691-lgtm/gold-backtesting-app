@@ -85,7 +85,10 @@ object AnalyticsEngine {
         val currentLossStreak: Int = 0,
         val longestWinStreak: Int = 0,
         val longestLossStreak: Int = 0,
-    )
+        val monetaryTradesCount: Int = 0,
+    ) {
+        val hasAnyMonetaryData: Boolean get() = monetaryTradesCount > 0
+    }
 
     data class TimeBucketStats(
         val bucketIndex: Int,
@@ -335,6 +338,33 @@ object AnalyticsEngine {
         val yearlyPerformance: List<YearlySummary> = emptyList(),
     )
 
+    data class MalformedRrTradeInfo(
+        val tradeId: String,
+        val tradeCode: String,
+        val dateIst: String,
+        val statusLabel: String,
+        val rawRrText: String,
+        val rrStatus: AchievedRrStatus,
+        val reason: String,
+    )
+
+    data class RiskRewardAnalyticsReport(
+        val averageAchievedRR: Double? = null,
+        val highestAchievedRR: Double? = null,
+        val lowestAchievedRR: Double? = null,
+        val validRrCount: Int = 0,
+        val missingRrCount: Int = 0,
+        val invalidRrCount: Int = 0,
+        val totalTradesCount: Int = 0,
+        val validRrPercentage: Double = 0.0,
+        val averageNetR: Double? = null,
+        val netRSufficientData: Boolean = false,
+        val netRSampleCount: Int = 0,
+        val averagePlannedRR: Double? = null,
+        val outlierTradesCount: Int = 0,
+        val flaggedTrades: List<MalformedRrTradeInfo> = emptyList(),
+    )
+
     data class FullAnalyticsSnapshot(
         val filteredTrades: List<Trade>,
         val dashboard: DashboardMetrics,
@@ -344,6 +374,7 @@ object AnalyticsEngine {
         val streakAnalysis: StreakAnalysisReport,
         val drawdownAnalysis: DrawdownAnalysisReport,
         val calendarReport: CalendarReport,
+        val riskRewardAnalytics: RiskRewardAnalyticsReport = RiskRewardAnalyticsReport(),
     )
 
     fun filterTrades(
@@ -425,6 +456,7 @@ object AnalyticsEngine {
         val timeReport = computeTimeAnalysis(chronological, settings, bucketMode, intervalMin)
         val weekdayReport = computeWeekdayAnalysis(chronological, settings)
         val sessionReport = computeSessionAnalysis(chronological, settings)
+        val rrReport = computeRiskRewardAnalytics(chronological)
 
         return FullAnalyticsSnapshot(
             filteredTrades = chronological,
@@ -435,6 +467,106 @@ object AnalyticsEngine {
             streakAnalysis = streaks,
             drawdownAnalysis = drawdown,
             calendarReport = calendar,
+            riskRewardAnalytics = rrReport,
+        )
+    }
+
+    fun computeRiskRewardAnalytics(chronological: List<Trade>): RiskRewardAnalyticsReport {
+        if (chronological.isEmpty()) return RiskRewardAnalyticsReport()
+
+        val validValues = mutableListOf<Double>()
+        var missingCount = 0
+        var invalidCount = 0
+        var outlierCount = 0
+        val flagged = mutableListOf<MalformedRrTradeInfo>()
+
+        val resolvedClosed = mutableListOf<Trade>()
+        val confirmedNetRs = mutableListOf<Double>()
+        var unconfirmedNetRCount = 0
+
+        for (trade in chronological) {
+            val resolvedRr = RiskRewardParser.resolveTradeAchievedRr(trade)
+            val displayDate = IstTimeEngine.formatDateDdMmYyyy(effectiveEntryDateIst(trade))
+            when (resolvedRr.status) {
+                AchievedRrStatus.VALID -> {
+                    val v = resolvedRr.value
+                    if (v != null && v.isFinite() && v > 0.0) {
+                        validValues.add(v)
+                        if (resolvedRr.isOutlier) {
+                            outlierCount++
+                            flagged.add(
+                                MalformedRrTradeInfo(
+                                    tradeId = trade.id,
+                                    tradeCode = trade.tradeCode,
+                                    dateIst = displayDate,
+                                    statusLabel = trade.status,
+                                    rawRrText = resolvedRr.rawText,
+                                    rrStatus = AchievedRrStatus.VALID,
+                                    reason = resolvedRr.warningNote ?: "High R:R outlier (${formatRrRatio(v)})",
+                                )
+                            )
+                        }
+                    } else {
+                        missingCount++
+                    }
+                }
+                AchievedRrStatus.MISSING -> {
+                    missingCount++
+                }
+                AchievedRrStatus.INVALID -> {
+                    invalidCount++
+                    flagged.add(
+                        MalformedRrTradeInfo(
+                            tradeId = trade.id,
+                            tradeCode = trade.tradeCode,
+                            dateIst = displayDate,
+                            statusLabel = trade.status,
+                            rawRrText = resolvedRr.rawText,
+                            rrStatus = AchievedRrStatus.INVALID,
+                            reason = resolvedRr.warningNote ?: "Malformed R:R '${resolvedRr.rawText}'",
+                        )
+                    )
+                }
+            }
+
+            if (!trade.isOpenOrUnknown()) {
+                resolvedClosed.add(trade)
+                val netR = RiskRewardParser.resolveConfirmedNetR(trade)
+                if (netR != null) {
+                    confirmedNetRs.add(netR)
+                } else {
+                    unconfirmedNetRCount++
+                }
+            }
+        }
+
+        val totalCount = chronological.size
+        val validCount = validValues.size
+        val validPct = if (totalCount > 0) (validCount.toDouble() / totalCount.toDouble()) * 100.0 else 0.0
+
+        val netRSufficient = resolvedClosed.isNotEmpty() &&
+            unconfirmedNetRCount == 0 &&
+            confirmedNetRs.isNotEmpty()
+        val avgNetR = if (netRSufficient) confirmedNetRs.average() else null
+
+        val plannedValues = chronological.map { it.plannedRR }.filter { it.isFinite() && it > 0.0 }
+        val avgPlanned = if (plannedValues.isNotEmpty()) plannedValues.average() else null
+
+        return RiskRewardAnalyticsReport(
+            averageAchievedRR = if (validValues.isNotEmpty()) validValues.average() else null,
+            highestAchievedRR = validValues.maxOrNull(),
+            lowestAchievedRR = validValues.minOrNull(),
+            validRrCount = validCount,
+            missingRrCount = missingCount,
+            invalidRrCount = invalidCount,
+            totalTradesCount = totalCount,
+            validRrPercentage = validPct,
+            averageNetR = avgNetR,
+            netRSufficientData = netRSufficient,
+            netRSampleCount = if (netRSufficient) confirmedNetRs.size else 0,
+            averagePlannedRR = avgPlanned,
+            outlierTradesCount = outlierCount,
+            flaggedTrades = flagged,
         )
     }
 
@@ -636,6 +768,7 @@ object AnalyticsEngine {
             currentLossStreak = streaks.currentLosingStreak,
             longestWinStreak = streaks.longestWinningStreak,
             longestLossStreak = streaks.longestLosingStreak,
+            monetaryTradesCount = chronological.count { it.hasMonetaryPnl },
         )
     }
 
@@ -1420,4 +1553,8 @@ object AnalyticsEngine {
         pf == null || pf.isNaN() || pf.isInfinite() -> "0.00"
         else -> String.format(Locale.US, "%.2f", pf)
     }
+
+    fun formatRrRatio(value: Double?): String =
+        if (value == null || !value.isFinite() || value <= 0.0) "N/A"
+        else String.format(Locale.US, "1 : %.2f", value)
 }

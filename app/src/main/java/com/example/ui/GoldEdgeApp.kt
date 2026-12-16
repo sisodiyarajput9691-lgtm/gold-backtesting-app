@@ -160,6 +160,7 @@ private fun GoldEdgeShell() {
     val aiCoachBriefing by vm.aiCoachBriefing.collectAsStateWithLifecycle()
     val isGeneratingBriefing by vm.isGeneratingCoachBriefing.collectAsStateWithLifecycle()
     val aiCoachError by vm.aiCoachError.collectAsStateWithLifecycle()
+    val csvImportState by vm.csvImportState.collectAsStateWithLifecycle()
 
     var currentDest by remember { mutableStateOf(GoldEdgeDestination.DASHBOARD) }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -397,6 +398,10 @@ private fun GoldEdgeShell() {
                     GoldEdgeDestination.ANALYTICS -> AnalyticsScreen(
                         bundle = bundle,
                         onAddTrade = { navigateTo(GoldEdgeDestination.ADD_TRADE) },
+                        onOpenTradeDetails = { tradeId ->
+                            vm.selectTradeForDetails(tradeId)
+                            currentDest = GoldEdgeDestination.TRADE_DETAILS
+                        },
                     )
 
                     GoldEdgeDestination.TIME_ANALYSIS -> TimeAnalysisScreen(
@@ -460,7 +465,12 @@ private fun GoldEdgeShell() {
 
                     GoldEdgeDestination.IMPORT_EXPORT -> ImportExportScreen(
                         bundle = bundle,
-                        onConfirmCsvImport = { trades -> vm.importTrades(trades) },
+                        csvImportState = csvImportState,
+                        isSaving = isSaving,
+                        onParseCsvFile = vm::parseCsvFilePreview,
+                        onUpdateCsvMapping = vm::updateCsvColumnMapping,
+                        onClearCsvPreview = vm::clearCsvImportPreview,
+                        onConfirmCsvPreviewImport = { vm.confirmCsvImport() },
                         onConfirmBackupRestore = vm::restoreFullBackup,
                         onShowMessage = vm::showMessage,
                     )

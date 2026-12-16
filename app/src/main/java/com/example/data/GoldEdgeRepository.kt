@@ -1,9 +1,12 @@
 package com.example.data
 
 import android.content.Context
+import androidx.room.withTransaction
 import com.example.ai.CachedExtractionEntry
 import com.example.ai.ScreenshotExtractionCacheStore
 import com.example.analytics.PartialExitEngine
+import com.example.data.local.CsvImportHistoryDao
+import com.example.data.local.CsvImportHistoryEntity
 import com.example.data.local.ExtractionRecordDao
 import com.example.data.local.ExtractionRecordEntity
 import com.example.data.local.GoldEdgeDatabase
@@ -21,6 +24,7 @@ import com.example.data.local.TradeScreenshotDao
 import com.example.data.local.TradeScreenshotEntity
 import com.example.data.local.UserSettingsDao
 import com.example.data.local.UserSettingsEntity
+import com.example.model.CsvImportHistory
 import com.example.model.ExtractionRecord
 import com.example.model.Strategy
 import com.example.model.Trade
@@ -44,6 +48,8 @@ class GoldEdgeRepository(
     private val extractionRecordDao: ExtractionRecordDao? = null,
     private val tradeNoteDao: TradeNoteDao? = null,
     private val screenshotExtractionCacheDao: ScreenshotExtractionCacheDao? = null,
+    private val csvImportHistoryDao: CsvImportHistoryDao? = null,
+    private val database: GoldEdgeDatabase? = null,
 ) {
     constructor(database: GoldEdgeDatabase) : this(
         tradeDao = database.tradeDao(),
@@ -54,6 +60,8 @@ class GoldEdgeRepository(
         extractionRecordDao = database.extractionRecordDao(),
         tradeNoteDao = database.tradeNoteDao(),
         screenshotExtractionCacheDao = database.screenshotExtractionCacheDao(),
+        csvImportHistoryDao = database.csvImportHistoryDao(),
+        database = database,
     )
 
     constructor(context: Context) : this(GoldEdgeDatabase.getInstance(context))
@@ -128,6 +136,10 @@ class GoldEdgeRepository(
     fun observeSettings(): Flow<UserSettings> =
         userSettingsDao.observeSettings().map { entity -> entity?.toDomain() ?: UserSettings() }
 
+    fun observeImportHistory(): Flow<List<CsvImportHistory>> =
+        csvImportHistoryDao?.observeAllHistory()?.map { entities -> entities.map { it.toDomain() } }
+            ?: flowOf(emptyList())
+
     // --- Trades CRUD (with Partial Exits, Screenshots, Extraction Audit Records & Notes) ---
 
     suspend fun addTrade(trade: Trade): Result<String> = runCatchingRoom {
@@ -187,8 +199,42 @@ class GoldEdgeRepository(
         tradeDao.deleteTradeById(tradeId)
     }
 
-    suspend fun batchImportTrades(trades: List<Trade>): Result<Int> = runCatchingRoom {
-        if (trades.isEmpty()) return@runCatchingRoom 0
+    suspend fun batchImportTrades(trades: List<Trade>): Result<Int> = runCatchingRoomSuspend {
+        if (trades.isEmpty()) return@runCatchingRoomSuspend 0
+        runInTransactionIfAvailable {
+            insertBatchInternal(trades)
+        }
+    }
+
+    suspend fun importCsvBatchWithHistory(
+        trades: List<Trade>,
+        history: CsvImportHistory,
+    ): Result<Int> = runCatchingRoomSuspend {
+        runInTransactionIfAvailable {
+            val inserted = if (trades.isNotEmpty()) insertBatchInternal(trades) else 0
+            val now = System.currentTimeMillis()
+            val historyId = history.id.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+            csvImportHistoryDao?.upsertHistory(
+                CsvImportHistoryEntity.fromDomain(
+                    history = history.copy(importedCount = inserted),
+                    resolvedId = historyId,
+                    now = now,
+                )
+            )
+            inserted
+        }
+    }
+
+    private suspend fun <T> runInTransactionIfAvailable(block: suspend () -> T): T {
+        val db = database
+        return if (db != null) {
+            db.withTransaction { block() }
+        } else {
+            block()
+        }
+    }
+
+    private suspend fun insertBatchInternal(trades: List<Trade>): Int {
         val now = System.currentTimeMillis()
         val entities = mutableListOf<TradeEntity>()
         val allExits = mutableListOf<TradeExitEntity>()
@@ -225,12 +271,20 @@ class GoldEdgeRepository(
                 allNotes.add(TradeNoteEntity.fromDomain(note, nId, id, ts))
             }
         }
-        tradeDao.upsertTrades(entities)
-        if (allExits.isNotEmpty()) tradeExitDao.upsertExits(allExits)
-        if (allShots.isNotEmpty()) tradeScreenshotDao.upsertScreenshots(allShots)
-        if (allRecords.isNotEmpty()) extractionRecordDao?.upsertExtractionRecords(allRecords)
-        if (allNotes.isNotEmpty()) tradeNoteDao?.upsertTradeNotes(allNotes)
-        entities.size
+        entities.chunked(500).forEach { chunk -> tradeDao.upsertTrades(chunk) }
+        if (allExits.isNotEmpty()) allExits.chunked(500).forEach { tradeExitDao.upsertExits(it) }
+        if (allShots.isNotEmpty()) allShots.chunked(500).forEach { tradeScreenshotDao.upsertScreenshots(it) }
+        if (allRecords.isNotEmpty()) allRecords.chunked(500).forEach { extractionRecordDao?.upsertExtractionRecords(it) }
+        if (allNotes.isNotEmpty()) allNotes.chunked(500).forEach { tradeNoteDao?.upsertTradeNotes(it) }
+        return entities.size
+    }
+
+    private suspend inline fun <T> runCatchingRoomSuspend(crossinline block: suspend () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 
     // --- Partial Exits Mutations ---

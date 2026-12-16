@@ -22,10 +22,12 @@ import com.example.analytics.AnalyticsEngine
 import com.example.analytics.IstTimeEngine
 import com.example.analytics.PartialExitEngine
 import com.example.analytics.TradingIntelligenceEngine
+import com.example.data.CsvBackupManager
 import com.example.data.GoldEdgeRepository
 import com.example.data.local.AppPreferences
 import com.example.data.local.GoldEdgePreferencesStore
 import com.example.data.local.ScreenshotStorageManager
+import com.example.model.CsvImportHistory
 import com.example.model.DateRangeFilter
 import com.example.model.ScreenshotStage
 import com.example.model.SessionKey
@@ -38,6 +40,7 @@ import com.example.model.TradeSortOption
 import com.example.model.TradeStatus
 import com.example.model.UserSettings
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -49,7 +52,9 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
+import java.util.UUID
 
 sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>
@@ -80,6 +85,15 @@ enum class GoldEdgeDestination(val label: String, val shortLabel: String) {
     SETTINGS("Settings", "Settings"),
 }
 
+data class CsvImportUiState(
+    val isParsing: Boolean = false,
+    val progressPercent: Float = 0f,
+    val fileName: String = "",
+    val rawContent: String? = null,
+    val preview: CsvBackupManager.CsvImportPreview? = null,
+    val error: String? = null,
+)
+
 data class GoldEdgeUiBundle(
     val isLoading: Boolean = true,
     val errorMessage: String? = null,
@@ -98,6 +112,7 @@ data class GoldEdgeUiBundle(
         UserSettings(),
     ),
     val strategyPerformances: List<AnalyticsEngine.StrategyPerformance> = emptyList(),
+    val importHistory: List<CsvImportHistory> = emptyList(),
 )
 
 class GoldEdgeViewModel(
@@ -164,9 +179,17 @@ class GoldEdgeViewModel(
     private val _storageStats = MutableStateFlow(ScreenshotStorageManager.StorageStats())
     val storageStats: StateFlow<ScreenshotStorageManager.StorageStats> = _storageStats.asStateFlow()
 
+    private val _csvImportState = MutableStateFlow(CsvImportUiState())
+    val csvImportState: StateFlow<CsvImportUiState> = _csvImportState.asStateFlow()
+    private var csvParseJob: Job? = null
+
     private val appPrefsFlow: StateFlow<AppPreferences> = (preferencesStore?.preferencesFlow ?: flowOf(AppPreferences()))
         .catch { emit(AppPreferences()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AppPreferences())
+
+    private val importHistoryStream: StateFlow<List<CsvImportHistory>> = repository.observeImportHistory()
+        .catch { emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     // Reactive local Room Database flows (no login or network required)
     private val tradesStream: StateFlow<UiState<List<Trade>>> = repository.observeTrades()
@@ -210,11 +233,12 @@ class GoldEdgeViewModel(
         tradesStream,
         strategiesStream,
         settingsStream,
-        appPrefsFlow,
+        combine(appPrefsFlow, importHistoryStream) { p, h -> p to h },
         combine(_filter, _demoMode, _timeBucketOverride, _customIntervalOverride, _sortOption) { f, d, tbm, ci, sort ->
             FilterAndMode(f, d, tbm, ci, sort)
         },
-    ) { tradesState, strategiesState, settingsState, prefs, fm ->
+    ) { tradesState, strategiesState, settingsState, prefsAndHistory, fm ->
+        val (prefs, importHistory) = prefsAndHistory
         val isLoading = !fm.demoMode && (tradesState is UiState.Loading || settingsState is UiState.Loading)
         val err = when {
             fm.demoMode -> null
@@ -256,6 +280,7 @@ class GoldEdgeViewModel(
             customIntervalOverride = fm.customIntervalOverride,
             analytics = snapshot,
             strategyPerformances = stratPerfs,
+            importHistory = if (fm.demoMode) emptyList() else importHistory,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), GoldEdgeUiBundle())
 
@@ -975,6 +1000,165 @@ class GoldEdgeViewModel(
                 },
                 onFailure = { e ->
                     showMessage("Import failed: ${e.localizedMessage ?: "Unknown error"}")
+                },
+            )
+        }
+    }
+
+    fun parseCsvFilePreview(fileName: String, content: String) {
+        csvParseJob?.cancel()
+        csvParseJob = viewModelScope.launch {
+            val cleanName = fileName.ifBlank { "backtest_import.csv" }
+            val currentTrades = uiBundle.value.allTrades
+            val currentSettings = uiBundle.value.settings
+            _csvImportState.value = CsvImportUiState(
+                isParsing = true,
+                progressPercent = 0.05f,
+                fileName = cleanName,
+                rawContent = content,
+                preview = null,
+                error = null,
+            )
+            try {
+                if (content.removePrefix("\uFEFF").isBlank()) {
+                    _csvImportState.value = CsvImportUiState(
+                        isParsing = false,
+                        fileName = cleanName,
+                        rawContent = content,
+                        error = "Selected CSV file is empty.",
+                    )
+                    return@launch
+                }
+                val preview = withContext(Dispatchers.Default) {
+                    CsvBackupManager.parseCsvForPreview(
+                        csvContent = content,
+                        existingTrades = currentTrades,
+                        settings = currentSettings,
+                        customMapping = null,
+                        fileName = cleanName,
+                        progressCallback = { p ->
+                            _csvImportState.value = _csvImportState.value.copy(progressPercent = p)
+                        },
+                    )
+                }
+                val emptyDataError = if (preview.detectedColumns.isEmpty() || preview.totalRecordsFound == 0) {
+                    "No trade rows found in '$cleanName'. Ensure the CSV includes a header row and at least one trade row."
+                } else null
+                _csvImportState.value = CsvImportUiState(
+                    isParsing = false,
+                    progressPercent = 1f,
+                    fileName = cleanName,
+                    rawContent = content,
+                    preview = preview,
+                    error = emptyDataError,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _csvImportState.value = CsvImportUiState(
+                    isParsing = false,
+                    fileName = cleanName,
+                    rawContent = content,
+                    error = "Failed to parse CSV: ${e.localizedMessage ?: "Malformed file"}",
+                )
+            }
+        }
+    }
+
+    fun updateCsvColumnMapping(field: CsvBackupManager.CsvTargetField, columnIndex: Int?) {
+        val current = _csvImportState.value
+        val raw = current.rawContent ?: return
+        val existingAssignments = current.preview?.columnMapping?.assignments?.toMutableMap() ?: mutableMapOf()
+        existingAssignments[field] = columnIndex
+
+        csvParseJob?.cancel()
+        csvParseJob = viewModelScope.launch {
+            val currentTrades = uiBundle.value.allTrades
+            val currentSettings = uiBundle.value.settings
+            _csvImportState.value = current.copy(isParsing = true, progressPercent = 0.1f, error = null)
+            try {
+                val preview = withContext(Dispatchers.Default) {
+                    CsvBackupManager.parseCsvForPreview(
+                        csvContent = raw,
+                        existingTrades = currentTrades,
+                        settings = currentSettings,
+                        customMapping = existingAssignments,
+                        fileName = current.fileName,
+                        progressCallback = { p ->
+                            _csvImportState.value = _csvImportState.value.copy(progressPercent = p)
+                        },
+                    )
+                }
+                _csvImportState.value = _csvImportState.value.copy(
+                    isParsing = false,
+                    progressPercent = 1f,
+                    preview = preview,
+                    error = null,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _csvImportState.value = _csvImportState.value.copy(
+                    isParsing = false,
+                    error = "Failed to re-parse mapping: ${e.localizedMessage ?: "Unknown error"}",
+                )
+            }
+        }
+    }
+
+    fun clearCsvImportPreview() {
+        csvParseJob?.cancel()
+        _csvImportState.value = CsvImportUiState()
+    }
+
+    fun confirmCsvImport(onComplete: (Int) -> Unit = {}) {
+        if (_demoMode.value) {
+            showMessage("Disable Demo Mode before importing trades into your real journal.")
+            return
+        }
+        val state = _csvImportState.value
+        val preview = state.preview ?: return
+        if (preview.validNonDuplicateTrades.isEmpty()) {
+            showMessage("No new non-duplicate trades ready to import.")
+            return
+        }
+        viewModelScope.launch {
+            _isSaving.value = true
+            val batchId = UUID.randomUUID().toString()
+            val tradesWithBatch = preview.validNonDuplicateTrades.map { it.copy(importBatchId = batchId) }
+            val nowIst = IstTimeEngine.nowIst()
+            val history = CsvImportHistory(
+                id = batchId,
+                fileName = state.fileName.ifBlank { preview.fileName.ifBlank { "backtest.csv" } },
+                importedAtEpochMillis = nowIst.epochMillis,
+                importedDateIst = nowIst.dateString,
+                importedTimeIst = nowIst.timeString,
+                totalRowsFound = preview.totalRecordsFound,
+                importedCount = tradesWithBatch.size,
+                skippedDuplicatesCount = preview.duplicateCount,
+                invalidCount = preview.invalidCount,
+                status = if (preview.invalidCount > 0 || preview.invalidRrCount > 0) {
+                    "IMPORTED WITH WARNINGS"
+                } else {
+                    "COMPLETED"
+                },
+                notes = if (preview.invalidRrCount > 0) {
+                    "${preview.invalidRrCount} invalid R:R value(s) flagged"
+                } else {
+                    ""
+                },
+            )
+            val result = repository.importCsvBatchWithHistory(tradesWithBatch, history)
+            _isSaving.value = false
+            result.fold(
+                onSuccess = { count ->
+                    _csvImportState.value = CsvImportUiState()
+                    val dupNote = if (preview.duplicateCount > 0) " (${preview.duplicateCount} duplicate(s) skipped)" else ""
+                    showMessage("Imported $count trade(s) into local database$dupNote")
+                    onComplete(count)
+                },
+                onFailure = { e ->
+                    showMessage("CSV import failed: ${e.localizedMessage ?: "Unknown error"}")
                 },
             )
         }

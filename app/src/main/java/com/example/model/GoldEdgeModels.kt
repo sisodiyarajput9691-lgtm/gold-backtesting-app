@@ -21,7 +21,7 @@ enum class TradeStatus(val label: String) {
         fun fromString(raw: String?): TradeStatus {
             val cleaned = raw?.trim()?.uppercase() ?: ""
             return when {
-                cleaned == "WIN" || cleaned == "W" -> WIN
+                cleaned == "WIN" || cleaned == "W" || cleaned == "PROFIT" || cleaned == "P" -> WIN
                 cleaned == "LOSS" || cleaned == "L" -> LOSS
                 cleaned == "BREAKEVEN" || cleaned == "BE" || cleaned == "BREAK_EVEN" || cleaned == "BREAK EVEN" -> BREAKEVEN
                 else -> entries.firstOrNull { it.name.equals(cleaned, ignoreCase = true) } ?: BREAKEVEN
@@ -326,6 +326,13 @@ data class Trade(
     val tradeNoteItems: List<TradeNoteItem> = emptyList(),
     val createdAtMillis: Long = 0L,
     val updatedAtMillis: Long = 0L,
+    val achievedRrRaw: String = "",
+    val achievedRrValue: Double? = null,
+    val achievedRrStatus: String = "", // VALID, MISSING, INVALID, or "" (legacy)
+    val netRValue: Double? = null,
+    val hasMonetaryPnl: Boolean = true,
+    val originalResultText: String = "",
+    val importBatchId: String = "",
 ) {
     fun directionEnum(): TradeDirection = TradeDirection.fromString(direction)
     fun statusEnum(): TradeStatus = TradeStatus.fromString(status)
@@ -411,3 +418,17 @@ data class UserSettings(
     fun winRateDenominatorEnum(): WinRateDenominatorMode =
         WinRateDenominatorMode.fromString(winRateDenominatorMode)
 }
+
+data class CsvImportHistory(
+    val id: String = "",
+    val fileName: String = "",
+    val importedAtEpochMillis: Long = 0L,
+    val importedDateIst: String = "",
+    val importedTimeIst: String = "",
+    val totalRowsFound: Int = 0,
+    val importedCount: Int = 0,
+    val skippedDuplicatesCount: Int = 0,
+    val invalidCount: Int = 0,
+    val status: String = "COMPLETED",
+    val notes: String = "",
+)

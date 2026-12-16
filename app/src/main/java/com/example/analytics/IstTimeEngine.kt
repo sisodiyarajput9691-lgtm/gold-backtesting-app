@@ -250,8 +250,8 @@ object IstTimeEngine {
     }
 
     /**
-     * Parses flexible date strings (yyyy-MM-dd, dd-MM-yyyy, dd/MM/yyyy, TradingView "10 Dec '26",
-     * MT5 "2026.12.10", etc.) into canonical storage "yyyy-MM-dd".
+     * Parses flexible date strings (yyyy-MM-dd, dd-MM-yyyy, dd/MM/yyyy, dd/MM/yy, d/M/yy,
+     * TradingView "10 Dec '26", MT5 "2026.12.10", etc.) into canonical storage "yyyy-MM-dd".
      */
     fun normalizeDateString(raw: String): String? {
         val trimmed = raw.trim()
@@ -259,12 +259,32 @@ object IstTimeEngine {
         if (Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(trimmed)) {
             return if (parseIstDateTime(trimmed, "00:00:00") != null) trimmed else null
         }
+
+        // Anchor 2-digit years cleanly to 2000-01-01 .. 2099-12-31 in IST
+        val twoDigitAnchorCal = Calendar.getInstance(IST_TIME_ZONE, Locale.US).apply {
+            clear()
+            set(2000, Calendar.JANUARY, 1, 0, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val twoDigitYearStart = twoDigitAnchorCal.time
+
+        // Full 4-digit year patterns MUST precede 2-digit year patterns so "06/11/2025" never matches dd/MM/yy
         val patterns = listOf(
             "yyyy/MM/dd",
             "yyyy.MM.dd",
+            "yyyy-M-d",
             "dd-MM-yyyy",
+            "d-M-yyyy",
             "dd/MM/yyyy",
+            "d/M/yyyy",
             "dd.MM.yyyy",
+            "d.M.yyyy",
+            "dd/MM/yy",
+            "d/M/yy",
+            "dd-MM-yy",
+            "d-M-yy",
+            "dd.MM.yy",
+            "d.M.yy",
             "dd MMM ''yy",
             "dd MMM yyyy",
             "d MMM ''yy",
@@ -278,9 +298,13 @@ object IstTimeEngine {
                 val sdf = SimpleDateFormat(pattern, Locale.US).apply {
                     timeZone = IST_TIME_ZONE
                     isLenient = false
+                    set2DigitYearStart(twoDigitYearStart)
                 }
                 val parsed: Date = sdf.parse(trimmed) ?: continue
-                return fromEpochMillis(parsed.time).dateString
+                val comp = fromEpochMillis(parsed.time)
+                if (comp.year in 1970..2100) {
+                    return comp.dateString
+                }
             } catch (_: Exception) {
                 // try next pattern
             }
@@ -296,6 +320,102 @@ object IstTimeEngine {
         val (h, m, s) = parseTimeToHms(raw) ?: return null
         return String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
     }
+
+    /**
+     * Flexible time parser for CSV backtest sheets supporting:
+     * - Standard 12h AM/PM ("07:34 AM", "2:45:00 PM") and 24h ("07:34", "14:30:00")
+     * - Spreadsheet H.MM / H.M dot-decimal clock notation ("7.34" -> 07:34:00, "7.5" -> 07:50:00, "6.08" -> 06:08:00)
+     * - Bare integer hour ("7" -> 07:00:00, "8" -> 08:00:00)
+     */
+    fun parseFlexibleCsvTimeToHms(raw: String): Triple<Int, Int, Int>? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        parseTimeToHms(trimmed)?.let { return it }
+
+        val dotTimeRegex = Regex("^(\\d{1,2})\\.(\\d{1,2})(?:\\s*([AaPp][Mm]))?$")
+        val dotMatch = dotTimeRegex.matchEntire(trimmed)
+        if (dotMatch != null) {
+            val hRaw = dotMatch.groupValues[1].toIntOrNull() ?: return null
+            val minToken = dotMatch.groupValues[2]
+            val m = if (minToken.length == 1) (minToken.toIntOrNull() ?: return null) * 10 else (minToken.toIntOrNull() ?: return null)
+            val period = dotMatch.groupValues[3].uppercase(Locale.US)
+            if (m !in 0..59) return null
+            val h24 = if (period.isNotEmpty()) {
+                if (hRaw !in 1..12) return null
+                when {
+                    period == "AM" && hRaw == 12 -> 0
+                    period == "AM" -> hRaw
+                    period == "PM" && hRaw == 12 -> 12
+                    else -> hRaw + 12
+                }
+            } else {
+                if (hRaw !in 0..23) return null
+                hRaw
+            }
+            return Triple(h24, m, 0)
+        }
+
+        val bareHourRegex = Regex("^(\\d{1,2})(?:\\s*([AaPp][Mm]))?$")
+        val bareMatch = bareHourRegex.matchEntire(trimmed)
+        if (bareMatch != null) {
+            val hRaw = bareMatch.groupValues[1].toIntOrNull() ?: return null
+            val period = bareMatch.groupValues[2].uppercase(Locale.US)
+            val h24 = if (period.isNotEmpty()) {
+                if (hRaw !in 1..12) return null
+                when {
+                    period == "AM" && hRaw == 12 -> 0
+                    period == "AM" -> hRaw
+                    period == "PM" && hRaw == 12 -> 12
+                    else -> hRaw + 12
+                }
+            } else {
+                if (hRaw !in 0..23) return null
+                hRaw
+            }
+            return Triple(h24, 0, 0)
+        }
+
+        return null
+    }
+
+    /**
+     * Parses spreadsheet hold duration values such as "15m", "94m", "1h 30m", "2h", "45s", "01:30:00", or bare minutes "90".
+     */
+    fun parseHoldDurationSeconds(raw: String): Long? {
+        val cleaned = raw.trim().lowercase(Locale.US)
+        if (cleaned.isEmpty()) return null
+
+        val hmsMatch = Regex("^(\\d{1,2}):(\\d{1,2})(?::(\\d{1,2}))?$").matchEntire(cleaned)
+        if (hmsMatch != null) {
+            val h = hmsMatch.groupValues[1].toLongOrNull() ?: return null
+            val m = hmsMatch.groupValues[2].toLongOrNull() ?: return null
+            val s = hmsMatch.groupValues[3].takeIf { it.isNotEmpty() }?.toLongOrNull() ?: 0L
+            if (m !in 0L..59L || s !in 0L..59L) return null
+            return h * 3600L + m * 60L + s
+        }
+
+        val unitRegex = Regex("^\\s*(?:(\\d+)\\s*(?:d|day|days))?\\s*(?:(\\d+)\\s*(?:h|hr|hrs|hour|hours))?\\s*(?:(\\d+)\\s*(?:m|min|mins|minute|minutes))?\\s*(?:(\\d+)\\s*(?:s|sec|secs|second|seconds))?\\s*$")
+        val unitMatch = unitRegex.matchEntire(cleaned)
+        if (unitMatch != null) {
+            val hasAny = (1..4).any { unitMatch.groupValues[it].isNotEmpty() }
+            if (hasAny) {
+                val d = unitMatch.groupValues[1].toLongOrNull() ?: 0L
+                val h = unitMatch.groupValues[2].toLongOrNull() ?: 0L
+                val m = unitMatch.groupValues[3].toLongOrNull() ?: 0L
+                val s = unitMatch.groupValues[4].toLongOrNull() ?: 0L
+                return d * 86400L + h * 3600L + m * 60L + s
+            }
+        }
+
+        val bareMinutes = cleaned.toLongOrNull()
+        if (bareMinutes != null && bareMinutes >= 0L) {
+            return bareMinutes * 60L
+        }
+        return null
+    }
+
+    fun addSecondsToIst(entryIst: IstComponents, seconds: Long): IstComponents =
+        fromEpochMillis(entryIst.epochMillis + seconds.coerceAtLeast(0L) * 1000L)
 
     fun calculateHoldingDurationSeconds(entryEpochMillis: Long, exitEpochMillis: Long): Long {
         if (exitEpochMillis < entryEpochMillis) return -1L
