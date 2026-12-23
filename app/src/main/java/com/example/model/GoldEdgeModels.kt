@@ -2,6 +2,41 @@ package com.example.model
 
 import kotlin.math.abs
 
+enum class AssetType(val code: String, val label: String, val shortLabel: String) {
+    ALL("ALL", "All Assets", "All"),
+    GOLD("GOLD", "Gold / XAUUSD", "Gold"),
+    BTC("BTC", "BTC / Bitcoin", "BTC");
+
+    companion object {
+        fun fromString(raw: String?): AssetType {
+            val upper = raw?.trim()?.uppercase() ?: ""
+            return when {
+                upper == "BTC" || upper.contains("BTC") || upper.contains("BITCOIN") -> BTC
+                upper == "ALL" || upper == "ALL_ASSETS" -> ALL
+                else -> GOLD
+            }
+        }
+
+        fun inferFromInstrument(instrument: String?): AssetType {
+            val upper = instrument?.trim()?.uppercase() ?: ""
+            return if (upper.contains("BTC") || upper.contains("XBT") || upper.contains("BITCOIN")) BTC else GOLD
+        }
+    }
+}
+
+enum class FieldProvenance(val label: String) {
+    EXTRACTED("Extracted"),
+    CALCULATED("Calculated"),
+    UNCERTAIN("Uncertain"),
+    CONFLICT("Conflict"),
+    MISSING("Missing");
+
+    companion object {
+        fun fromString(raw: String?): FieldProvenance =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: MISSING
+    }
+}
+
 enum class TradeDirection(val label: String) {
     BUY("BUY"),
     SELL("SELL");
@@ -333,7 +368,21 @@ data class Trade(
     val hasMonetaryPnl: Boolean = true,
     val originalResultText: String = "",
     val importBatchId: String = "",
+    val assetType: String = AssetType.GOLD.code,
+    val targetPrice: Double? = null,
+    val riskRewardDisplay: String = "",
+    val uniqueFingerprint: String = "",
+    val sourceType: String = "MANUAL", // MANUAL, CSV_IMPORT, SCREENSHOT_AI, AUTO_BACKTEST
 ) {
+    fun assetTypeEnum(): AssetType {
+        val explicit = assetType.trim().uppercase()
+        if (explicit == AssetType.BTC.code) return AssetType.BTC
+        if (explicit == AssetType.GOLD.code && AssetType.inferFromInstrument(instrument) == AssetType.BTC) {
+            return AssetType.BTC
+        }
+        return AssetType.fromString(explicit)
+    }
+
     fun directionEnum(): TradeDirection = TradeDirection.fromString(direction)
     fun statusEnum(): TradeStatus = TradeStatus.fromString(status)
     fun lifecycleStatusEnum(): TradeLifecycleStatus = TradeLifecycleStatus.fromString(lifecycleStatus)
@@ -386,7 +435,10 @@ data class Strategy(
     val defaultPlannedRR: Double = 2.0,
     val createdAtMillis: Long = 0L,
     val updatedAtMillis: Long = 0L,
-)
+    val assetType: String = AssetType.GOLD.code,
+) {
+    fun assetTypeEnum(): AssetType = AssetType.fromString(assetType)
+}
 
 data class UserSettings(
     val id: String = "preferences",
@@ -431,4 +483,55 @@ data class CsvImportHistory(
     val invalidCount: Int = 0,
     val status: String = "COMPLETED",
     val notes: String = "",
+)
+
+data class PendingReviewTrade(
+    val id: String = "",
+    val uniqueFingerprint: String = "",
+    val assetType: String = AssetType.GOLD.code,
+    val instrument: String = "XAUUSD",
+    val strategyId: String = "",
+    val strategyName: String = "",
+    val direction: String = "",
+    val status: String = "",
+    val entryPrice: Double? = null,
+    val exitPrice: Double? = null,
+    val targetPrice: Double? = null,
+    val stopLoss: Double? = null,
+    val entryDateIst: String = "",
+    val entryTimeIst: String = "",
+    val exitDateIst: String = "",
+    val exitTimeIst: String = "",
+    val holdingDurationSeconds: Long = 0L,
+    val riskRewardDisplay: String = "",
+    val actualPnl: Double? = null,
+    val achievedRrRaw: String = "",
+    val confidence: Double = 0.0,
+    val fieldProvenanceSummary: String = "",
+    val missingFields: List<String> = emptyList(),
+    val conflictNotes: List<String> = emptyList(),
+    val rawAiPayload: String = "",
+    val screenshotPath: String? = null,
+    val reviewReason: String = "",
+    val reviewStatus: String = "PENDING", // PENDING, SAVED, REJECTED
+    val detectedAtMillis: Long = 0L,
+    val detectedDateIst: String = "",
+    val detectedTimeIst: String = "",
+    val sourceModel: String = "",
+) {
+    fun assetTypeEnum(): AssetType = AssetType.fromString(assetType)
+}
+
+data class AutoBacktestRetryEvent(
+    val id: String = "",
+    val frameSha256: String = "",
+    val assetType: String = AssetType.GOLD.code,
+    val strategyId: String = "",
+    val strategyName: String = "",
+    val screenshotLocalPath: String = "",
+    val sessionContextSummary: String = "",
+    val attemptCount: Int = 0,
+    val lastError: String = "",
+    val createdAtMillis: Long = 0L,
+    val updatedAtMillis: Long = 0L,
 )

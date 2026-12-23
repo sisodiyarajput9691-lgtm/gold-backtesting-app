@@ -17,9 +17,12 @@ import androidx.room.TypeConverter
 import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.example.model.AssetType
+import com.example.model.AutoBacktestRetryEvent
 import com.example.model.BreakevenMode
 import com.example.model.CsvImportHistory
 import com.example.model.ExtractionRecord
+import com.example.model.PendingReviewTrade
 import com.example.model.ScreenshotStage
 import com.example.model.SessionKey
 import com.example.model.Strategy
@@ -58,6 +61,8 @@ class GoldEdgeTypeConverters {
         Index(value = ["strategyName"]),
         Index(value = ["entryDateIst"]),
         Index(value = ["strategyId"]),
+        Index(value = ["assetType"]),
+        Index(value = ["uniqueFingerprint"]),
     ],
 )
 data class TradeEntity(
@@ -124,6 +129,11 @@ data class TradeEntity(
     val hasMonetaryPnl: Boolean = true,
     val originalResultText: String = "",
     val importBatchId: String = "",
+    val assetType: String = "GOLD",
+    val targetPrice: Double? = null,
+    val riskRewardDisplay: String = "",
+    val uniqueFingerprint: String = "",
+    val sourceType: String = "MANUAL",
 ) {
     fun toDomain(
         exits: List<TradeExit> = emptyList(),
@@ -198,6 +208,11 @@ data class TradeEntity(
         hasMonetaryPnl = hasMonetaryPnl,
         originalResultText = originalResultText,
         importBatchId = importBatchId,
+        assetType = assetType,
+        targetPrice = targetPrice,
+        riskRewardDisplay = riskRewardDisplay,
+        uniqueFingerprint = uniqueFingerprint,
+        sourceType = sourceType,
     )
 
     companion object {
@@ -276,6 +291,11 @@ data class TradeEntity(
                 hasMonetaryPnl = trade.hasMonetaryPnl,
                 originalResultText = trade.originalResultText.trim().take(60),
                 importBatchId = trade.importBatchId.trim().take(128),
+                assetType = trade.assetTypeEnum().code,
+                targetPrice = trade.targetPrice?.takeIf { it.isFinite() && it >= 0.0 },
+                riskRewardDisplay = trade.riskRewardDisplay.trim().take(32),
+                uniqueFingerprint = trade.uniqueFingerprint.trim().take(240),
+                sourceType = trade.sourceType.trim().take(32).ifBlank { "MANUAL" },
             )
         }
     }
@@ -531,6 +551,7 @@ data class StrategyEntity(
     val defaultPlannedRR: Double,
     val createdAtMillis: Long,
     val updatedAtMillis: Long,
+    val assetType: String = "GOLD",
 ) {
     fun toDomain(): Strategy = Strategy(
         id = id,
@@ -544,6 +565,7 @@ data class StrategyEntity(
         defaultPlannedRR = defaultPlannedRR,
         createdAtMillis = createdAtMillis,
         updatedAtMillis = updatedAtMillis,
+        assetType = assetType,
     )
 
     companion object {
@@ -564,6 +586,7 @@ data class StrategyEntity(
             defaultPlannedRR = strategy.defaultPlannedRR.coerceIn(0.0, 100.0),
             createdAtMillis = createdAt,
             updatedAtMillis = updatedAt,
+            assetType = strategy.assetTypeEnum().code,
         )
     }
 }
@@ -662,6 +685,9 @@ interface TradeDao {
 
     @Query("SELECT * FROM trades WHERE id = :id LIMIT 1")
     suspend fun getTradeById(id: String): TradeEntity?
+
+    @Query("SELECT * FROM trades WHERE uniqueFingerprint = :fingerprint AND uniqueFingerprint != '' LIMIT 1")
+    suspend fun findTradeByFingerprint(fingerprint: String): TradeEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTrade(trade: TradeEntity)
@@ -888,6 +914,213 @@ interface CsvImportHistoryDao {
     suspend fun getHistoryCount(): Int
 }
 
+@Entity(
+    tableName = "pending_review_trades",
+    indices = [
+        Index(value = ["detectedAtMillis"]),
+        Index(value = ["uniqueFingerprint"]),
+        Index(value = ["reviewStatus"]),
+    ],
+)
+data class PendingReviewTradeEntity(
+    @PrimaryKey val id: String,
+    val uniqueFingerprint: String,
+    val assetType: String,
+    val instrument: String,
+    val strategyId: String,
+    val strategyName: String,
+    val direction: String,
+    val status: String,
+    val entryPrice: Double?,
+    val exitPrice: Double?,
+    val targetPrice: Double?,
+    val stopLoss: Double?,
+    val entryDateIst: String,
+    val entryTimeIst: String,
+    val exitDateIst: String,
+    val exitTimeIst: String,
+    val holdingDurationSeconds: Long,
+    val riskRewardDisplay: String,
+    val actualPnl: Double?,
+    val achievedRrRaw: String,
+    val confidence: Double,
+    val fieldProvenanceSummary: String,
+    val missingFields: List<String>,
+    val conflictNotes: List<String>,
+    val rawAiPayload: String,
+    val screenshotPath: String?,
+    val reviewReason: String,
+    val reviewStatus: String,
+    val detectedAtMillis: Long,
+    val detectedDateIst: String,
+    val detectedTimeIst: String,
+    val sourceModel: String,
+) {
+    fun toDomain(): PendingReviewTrade = PendingReviewTrade(
+        id = id,
+        uniqueFingerprint = uniqueFingerprint,
+        assetType = assetType,
+        instrument = instrument,
+        strategyId = strategyId,
+        strategyName = strategyName,
+        direction = direction,
+        status = status,
+        entryPrice = entryPrice,
+        exitPrice = exitPrice,
+        targetPrice = targetPrice,
+        stopLoss = stopLoss,
+        entryDateIst = entryDateIst,
+        entryTimeIst = entryTimeIst,
+        exitDateIst = exitDateIst,
+        exitTimeIst = exitTimeIst,
+        holdingDurationSeconds = holdingDurationSeconds,
+        riskRewardDisplay = riskRewardDisplay,
+        actualPnl = actualPnl,
+        achievedRrRaw = achievedRrRaw,
+        confidence = confidence,
+        fieldProvenanceSummary = fieldProvenanceSummary,
+        missingFields = missingFields,
+        conflictNotes = conflictNotes,
+        rawAiPayload = rawAiPayload,
+        screenshotPath = screenshotPath,
+        reviewReason = reviewReason,
+        reviewStatus = reviewStatus,
+        detectedAtMillis = detectedAtMillis,
+        detectedDateIst = detectedDateIst,
+        detectedTimeIst = detectedTimeIst,
+        sourceModel = sourceModel,
+    )
+
+    companion object {
+        fun fromDomain(item: PendingReviewTrade, resolvedId: String, now: Long): PendingReviewTradeEntity =
+            PendingReviewTradeEntity(
+                id = resolvedId,
+                uniqueFingerprint = item.uniqueFingerprint.trim().take(240),
+                assetType = AssetType.fromString(item.assetType).code,
+                instrument = item.instrument.trim().take(20).ifBlank { if (item.assetType == AssetType.BTC.code) "BTCUSDT" else "XAUUSD" },
+                strategyId = item.strategyId.trim().take(128),
+                strategyName = item.strategyName.trim().take(80),
+                direction = item.direction.trim().take(12),
+                status = item.status.trim().take(20),
+                entryPrice = item.entryPrice?.takeIf { it.isFinite() },
+                exitPrice = item.exitPrice?.takeIf { it.isFinite() },
+                targetPrice = item.targetPrice?.takeIf { it.isFinite() },
+                stopLoss = item.stopLoss?.takeIf { it.isFinite() },
+                entryDateIst = item.entryDateIst.trim().take(20),
+                entryTimeIst = item.entryTimeIst.trim().take(20),
+                exitDateIst = item.exitDateIst.trim().take(20),
+                exitTimeIst = item.exitTimeIst.trim().take(20),
+                holdingDurationSeconds = item.holdingDurationSeconds.coerceAtLeast(0L),
+                riskRewardDisplay = item.riskRewardDisplay.trim().take(32),
+                actualPnl = item.actualPnl?.takeIf { it.isFinite() },
+                achievedRrRaw = item.achievedRrRaw.trim().take(60),
+                confidence = item.confidence.coerceIn(0.0, 1.0),
+                fieldProvenanceSummary = item.fieldProvenanceSummary.take(4000),
+                missingFields = item.missingFields.take(30),
+                conflictNotes = item.conflictNotes.take(20),
+                rawAiPayload = item.rawAiPayload.take(32_000),
+                screenshotPath = item.screenshotPath?.take(1000)?.takeIf { it.isNotBlank() },
+                reviewReason = item.reviewReason.trim().take(500),
+                reviewStatus = item.reviewStatus.trim().take(20).ifBlank { "PENDING" },
+                detectedAtMillis = item.detectedAtMillis.takeIf { it > 0L } ?: now,
+                detectedDateIst = item.detectedDateIst.trim().take(20),
+                detectedTimeIst = item.detectedTimeIst.trim().take(20),
+                sourceModel = item.sourceModel.trim().take(120),
+            )
+    }
+}
+
+@Dao
+interface PendingReviewTradeDao {
+    @Query("SELECT * FROM pending_review_trades WHERE reviewStatus = 'PENDING' ORDER BY detectedAtMillis DESC")
+    fun observePendingReviews(): Flow<List<PendingReviewTradeEntity>>
+
+    @Query("SELECT * FROM pending_review_trades WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): PendingReviewTradeEntity?
+
+    @Query("SELECT * FROM pending_review_trades WHERE uniqueFingerprint = :fingerprint AND uniqueFingerprint != '' AND reviewStatus = 'PENDING' LIMIT 1")
+    suspend fun findPendingByFingerprint(fingerprint: String): PendingReviewTradeEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: PendingReviewTradeEntity)
+
+    @Query("UPDATE pending_review_trades SET reviewStatus = :status WHERE id = :id")
+    suspend fun updateStatus(id: String, status: String)
+
+    @Query("DELETE FROM pending_review_trades WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
+@Entity(
+    tableName = "auto_backtest_retry_queue",
+    indices = [
+        Index(value = ["frameSha256"]),
+        Index(value = ["createdAtMillis"]),
+    ],
+)
+data class AutoBacktestRetryEntity(
+    @PrimaryKey val id: String,
+    val frameSha256: String,
+    val assetType: String,
+    val strategyId: String,
+    val strategyName: String,
+    val screenshotLocalPath: String,
+    val sessionContextSummary: String,
+    val attemptCount: Int,
+    val lastError: String,
+    val createdAtMillis: Long,
+    val updatedAtMillis: Long,
+) {
+    fun toDomain(): AutoBacktestRetryEvent = AutoBacktestRetryEvent(
+        id = id,
+        frameSha256 = frameSha256,
+        assetType = assetType,
+        strategyId = strategyId,
+        strategyName = strategyName,
+        screenshotLocalPath = screenshotLocalPath,
+        sessionContextSummary = sessionContextSummary,
+        attemptCount = attemptCount,
+        lastError = lastError,
+        createdAtMillis = createdAtMillis,
+        updatedAtMillis = updatedAtMillis,
+    )
+
+    companion object {
+        fun fromDomain(event: AutoBacktestRetryEvent, resolvedId: String, now: Long): AutoBacktestRetryEntity =
+            AutoBacktestRetryEntity(
+                id = resolvedId,
+                frameSha256 = event.frameSha256.trim().take(128),
+                assetType = AssetType.fromString(event.assetType).code,
+                strategyId = event.strategyId.trim().take(128),
+                strategyName = event.strategyName.trim().take(80),
+                screenshotLocalPath = event.screenshotLocalPath.trim().take(1000),
+                sessionContextSummary = event.sessionContextSummary.take(2000),
+                attemptCount = event.attemptCount.coerceAtLeast(0),
+                lastError = event.lastError.take(500),
+                createdAtMillis = event.createdAtMillis.takeIf { it > 0L } ?: now,
+                updatedAtMillis = now,
+            )
+    }
+}
+
+@Dao
+interface AutoBacktestRetryDao {
+    @Query("SELECT * FROM auto_backtest_retry_queue ORDER BY createdAtMillis ASC")
+    fun observeAll(): Flow<List<AutoBacktestRetryEntity>>
+
+    @Query("SELECT * FROM auto_backtest_retry_queue ORDER BY createdAtMillis ASC")
+    suspend fun getAll(): List<AutoBacktestRetryEntity>
+
+    @Query("SELECT * FROM auto_backtest_retry_queue WHERE frameSha256 = :sha LIMIT 1")
+    suspend fun findBySha(sha: String): AutoBacktestRetryEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: AutoBacktestRetryEntity)
+
+    @Query("DELETE FROM auto_backtest_retry_queue WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
 @Database(
     entities = [
         TradeEntity::class,
@@ -899,8 +1132,10 @@ interface CsvImportHistoryDao {
         UserSettingsEntity::class,
         ScreenshotExtractionCacheEntity::class,
         CsvImportHistoryEntity::class,
+        PendingReviewTradeEntity::class,
+        AutoBacktestRetryEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 @TypeConverters(GoldEdgeTypeConverters::class)
@@ -914,6 +1149,8 @@ abstract class GoldEdgeDatabase : RoomDatabase() {
     abstract fun userSettingsDao(): UserSettingsDao
     abstract fun screenshotExtractionCacheDao(): ScreenshotExtractionCacheDao
     abstract fun csvImportHistoryDao(): CsvImportHistoryDao
+    abstract fun pendingReviewTradeDao(): PendingReviewTradeDao
+    abstract fun autoBacktestRetryDao(): AutoBacktestRetryDao
 
     companion object {
         private const val DATABASE_NAME = "gold_edge_backtesting.db"
@@ -1109,6 +1346,90 @@ abstract class GoldEdgeDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Safe non-destructive migration from v5 to v6 (AI Auto Backtesting + BTC Asset Isolation).
+         * Adds assetType, targetPrice, riskRewardDisplay, uniqueFingerprint, and sourceType on trades,
+         * assetType on strategies, pending_review_trades table, and auto_backtest_retry_queue table
+         * while preserving 100% of existing Gold/XAUUSD trades, exits, screenshots, strategies, and settings.
+         */
+        val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE trades ADD COLUMN assetType TEXT NOT NULL DEFAULT 'GOLD'")
+                db.execSQL("ALTER TABLE trades ADD COLUMN targetPrice REAL")
+                db.execSQL("ALTER TABLE trades ADD COLUMN riskRewardDisplay TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE trades ADD COLUMN uniqueFingerprint TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE trades ADD COLUMN sourceType TEXT NOT NULL DEFAULT 'MANUAL'")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_trades_assetType` ON `trades` (`assetType`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_trades_uniqueFingerprint` ON `trades` (`uniqueFingerprint`)")
+
+                db.execSQL("ALTER TABLE strategies ADD COLUMN assetType TEXT NOT NULL DEFAULT 'GOLD'")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `pending_review_trades` (
+                        `id` TEXT NOT NULL,
+                        `uniqueFingerprint` TEXT NOT NULL,
+                        `assetType` TEXT NOT NULL,
+                        `instrument` TEXT NOT NULL,
+                        `strategyId` TEXT NOT NULL,
+                        `strategyName` TEXT NOT NULL,
+                        `direction` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `entryPrice` REAL,
+                        `exitPrice` REAL,
+                        `targetPrice` REAL,
+                        `stopLoss` REAL,
+                        `entryDateIst` TEXT NOT NULL,
+                        `entryTimeIst` TEXT NOT NULL,
+                        `exitDateIst` TEXT NOT NULL,
+                        `exitTimeIst` TEXT NOT NULL,
+                        `holdingDurationSeconds` INTEGER NOT NULL,
+                        `riskRewardDisplay` TEXT NOT NULL,
+                        `actualPnl` REAL,
+                        `achievedRrRaw` TEXT NOT NULL,
+                        `confidence` REAL NOT NULL,
+                        `fieldProvenanceSummary` TEXT NOT NULL,
+                        `missingFields` TEXT NOT NULL,
+                        `conflictNotes` TEXT NOT NULL,
+                        `rawAiPayload` TEXT NOT NULL,
+                        `screenshotPath` TEXT,
+                        `reviewReason` TEXT NOT NULL,
+                        `reviewStatus` TEXT NOT NULL,
+                        `detectedAtMillis` INTEGER NOT NULL,
+                        `detectedDateIst` TEXT NOT NULL,
+                        `detectedTimeIst` TEXT NOT NULL,
+                        `sourceModel` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_pending_review_trades_detectedAtMillis` ON `pending_review_trades` (`detectedAtMillis`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_pending_review_trades_uniqueFingerprint` ON `pending_review_trades` (`uniqueFingerprint`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_pending_review_trades_reviewStatus` ON `pending_review_trades` (`reviewStatus`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `auto_backtest_retry_queue` (
+                        `id` TEXT NOT NULL,
+                        `frameSha256` TEXT NOT NULL,
+                        `assetType` TEXT NOT NULL,
+                        `strategyId` TEXT NOT NULL,
+                        `strategyName` TEXT NOT NULL,
+                        `screenshotLocalPath` TEXT NOT NULL,
+                        `sessionContextSummary` TEXT NOT NULL,
+                        `attemptCount` INTEGER NOT NULL,
+                        `lastError` TEXT NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_auto_backtest_retry_queue_frameSha256` ON `auto_backtest_retry_queue` (`frameSha256`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_auto_backtest_retry_queue_createdAtMillis` ON `auto_backtest_retry_queue` (`createdAtMillis`)")
+            }
+        }
+
         @Volatile
         private var instance: GoldEdgeDatabase? = null
 
@@ -1119,7 +1440,13 @@ abstract class GoldEdgeDatabase : RoomDatabase() {
                     GoldEdgeDatabase::class.java,
                     DATABASE_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                    )
                     .build()
                     .also { instance = it }
             }

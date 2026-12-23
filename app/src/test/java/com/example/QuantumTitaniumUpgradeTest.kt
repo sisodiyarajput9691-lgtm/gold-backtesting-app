@@ -74,6 +74,8 @@ class QuantumTitaniumUpgradeTest {
         private val map = MutableStateFlow<Map<String, TradeEntity>>(emptyMap())
         override fun observeAllTrades(): Flow<List<TradeEntity>> = map.map { it.values.toList() }
         override suspend fun getTradeById(id: String): TradeEntity? = map.value[id]
+        override suspend fun findTradeByFingerprint(fingerprint: String): TradeEntity? =
+            map.value.values.firstOrNull { it.uniqueFingerprint == fingerprint && fingerprint.isNotBlank() }
         override suspend fun upsertTrade(trade: TradeEntity) { map.value = map.value + (trade.id to trade) }
         override suspend fun upsertTrades(trades: List<TradeEntity>) {
             map.value = map.value + trades.associateBy { it.id }

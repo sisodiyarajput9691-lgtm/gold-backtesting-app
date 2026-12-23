@@ -1,5 +1,6 @@
 package com.example.analytics
 
+import com.example.model.AssetType
 import com.example.model.BreakevenMode
 import com.example.model.DateRangeFilter
 import com.example.model.SessionKey
@@ -32,6 +33,7 @@ object AnalyticsEngine {
         val sessionFilter: String? = null,
         val statusFilter: TradeStatus? = null,
         val searchQuery: String = "",
+        val assetFilter: AssetType = AssetType.ALL,
     )
 
     data class DashboardMetrics(
@@ -336,6 +338,7 @@ object AnalyticsEngine {
         val averageRiskReward: Double = 0.0,
         val monthlyPerformance: List<MonthlySummary> = emptyList(),
         val yearlyPerformance: List<YearlySummary> = emptyList(),
+        val assetType: String = AssetType.GOLD.code,
     )
 
     data class MalformedRrTradeInfo(
@@ -408,6 +411,9 @@ object AnalyticsEngine {
         val q = criteria.searchQuery.trim().lowercase(Locale.US)
 
         return allTrades.filter { trade ->
+            if (criteria.assetFilter != AssetType.ALL && trade.assetTypeEnum() != criteria.assetFilter) {
+                return@filter false
+            }
             val tradeDate = effectiveEntryDateIst(trade)
             if (startDateBound != null && tradeDate < startDateBound) return@filter false
             if (endDateBound != null && tradeDate > endDateBound) return@filter false
@@ -1512,6 +1518,7 @@ object AnalyticsEngine {
                 averageRiskReward = avgRR,
                 monthlyPerformance = snap.calendarReport.monthlySummaries,
                 yearlyPerformance = yearlySummaries,
+                assetType = strat.assetTypeEnum().code,
             )
         }
     }

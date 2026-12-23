@@ -876,6 +876,7 @@ object CsvBackupManager {
                 "notes" to s.notes,
                 "defaultRiskPercent" to s.defaultRiskPercent,
                 "defaultPlannedRR" to s.defaultPlannedRR,
+                "assetType" to s.assetTypeEnum().code,
             )
         }
 
@@ -927,6 +928,11 @@ object CsvBackupManager {
                 "hasMonetaryPnl" to t.hasMonetaryPnl,
                 "originalResultText" to t.originalResultText,
                 "importBatchId" to t.importBatchId,
+                "assetType" to t.assetTypeEnum().code,
+                "targetPrice" to t.targetPrice,
+                "riskRewardDisplay" to t.riskRewardDisplay,
+                "uniqueFingerprint" to t.uniqueFingerprint,
+                "sourceType" to t.sourceType,
                 "exits" to t.exits.map { ex ->
                     linkedMapOf<String, Any?>(
                         "sequenceOrder" to ex.sequenceOrder,
@@ -960,7 +966,7 @@ object CsvBackupManager {
 
         val root = linkedMapOf<String, Any?>(
             "app" to "Gold Edge",
-            "schemaVersion" to 2,
+            "schemaVersion" to 3,
             "timezone" to IstTimeEngine.IST_ZONE_ID,
             "exportedAtEpochMillis" to IstTimeEngine.nowEpochMillis(),
             "settings" to settingsObj,
@@ -1037,6 +1043,7 @@ object CsvBackupManager {
                         notes = obj.str("notes", ""),
                         defaultRiskPercent = obj.dbl("defaultRiskPercent", 1.0),
                         defaultPlannedRR = obj.dbl("defaultPlannedRR", 2.0),
+                        assetType = obj.str("assetType", com.example.model.AssetType.GOLD.code),
                     )
                 )
             }
@@ -1139,6 +1146,11 @@ object CsvBackupManager {
                     hasMonetaryPnl = obj.bool("hasMonetaryPnl", true),
                     originalResultText = obj.str("originalResultText", ""),
                     importBatchId = obj.str("importBatchId", ""),
+                    assetType = obj.str("assetType", com.example.model.AssetType.GOLD.code),
+                    targetPrice = obj.optDbl("targetPrice"),
+                    riskRewardDisplay = obj.str("riskRewardDisplay", ""),
+                    uniqueFingerprint = obj.str("uniqueFingerprint", ""),
+                    sourceType = obj.str("sourceType", "MANUAL"),
                     exits = parsedExits,
                     screenshots = parsedShots,
                 )
@@ -1355,10 +1367,12 @@ object CsvBackupManager {
         }
     }
 
-    fun duplicateFingerprint(t: Trade): String = if (t.hasMonetaryPnl) {
-        "${t.instrument.uppercase(Locale.US)}|${t.entryEpochMillis}|${t.exitEpochMillis}|${t.direction}|${String.format(Locale.US, "%.2f", t.entryPrice)}|${String.format(Locale.US, "%.2f", t.actualPnl)}"
-    } else {
-        "NM|${t.instrument.uppercase(Locale.US)}|${t.entryEpochMillis}|${t.exitEpochMillis}|${t.status}|${t.strategyName.uppercase(Locale.US)}|${t.achievedRrRaw.trim()}"
+    fun duplicateFingerprint(t: Trade): String = when {
+        t.uniqueFingerprint.isNotBlank() -> t.uniqueFingerprint.trim()
+        t.hasMonetaryPnl ->
+            "${t.assetTypeEnum().code}|${t.instrument.uppercase(Locale.US)}|${t.entryEpochMillis}|${t.exitEpochMillis}|${t.direction}|${String.format(Locale.US, "%.2f", t.entryPrice)}|${String.format(Locale.US, "%.2f", t.actualPnl)}"
+        else ->
+            "NM|${t.assetTypeEnum().code}|${t.instrument.uppercase(Locale.US)}|${t.entryEpochMillis}|${t.exitEpochMillis}|${t.status}|${t.strategyName.uppercase(Locale.US)}|${t.achievedRrRaw.trim()}"
     }
 
     private fun escapeCsvField(field: String): String {

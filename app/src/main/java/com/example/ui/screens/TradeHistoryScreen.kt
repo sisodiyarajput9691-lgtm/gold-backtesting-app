@@ -56,12 +56,14 @@ import com.example.analytics.AchievedRrStatus
 import com.example.analytics.AnalyticsEngine
 import com.example.analytics.IstTimeEngine
 import com.example.analytics.RiskRewardParser
+import com.example.model.AssetType
 import com.example.model.DateRangeFilter
 import com.example.model.SessionKey
 import com.example.model.Trade
 import com.example.model.TradeDirection
 import com.example.model.TradeSortOption
 import com.example.model.TradeStatus
+import com.example.ui.components.BtcTradeHistoryTable
 import com.example.ui.components.EmptyJournalState
 import com.example.ui.components.GlobalFilterBar
 import com.example.ui.components.SectionHeader
@@ -77,6 +79,7 @@ fun TradeHistoryScreen(
     onDateRangeChange: (DateRangeFilter, String, String) -> Unit,
     onStrategyChange: (String?) -> Unit,
     onDirectionChange: (TradeDirection?) -> Unit,
+    onAssetFilterChange: (AssetType) -> Unit = {},
     onSessionChange: (String?) -> Unit,
     onStatusChange: (TradeStatus?) -> Unit,
     onSortChange: (TradeSortOption) -> Unit,
@@ -112,9 +115,20 @@ fun TradeHistoryScreen(
         item {
             Spacer(Modifier.height(12.dp))
             SectionHeader(
-                title = "Trade History Ledger",
-                subtitle = "${sortedTrades.size} trade(s) · Page ${safePage + 1} of $totalPages",
+                title = if (bundle.filter.assetFilter == AssetType.BTC) "BTC Backtesting History" else "Trade History Ledger",
+                subtitle = "${sortedTrades.size} trade(s) · ${bundle.filter.assetFilter.label} · Page ${safePage + 1} of $totalPages",
             )
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AssetType.entries.forEach { asset ->
+                    FilterChip(
+                        selected = bundle.filter.assetFilter == asset,
+                        onClick = { currentPage = 0; onAssetFilterChange(asset) },
+                        label = { Text(asset.label, style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.testTag("history_asset_${asset.code.lowercase()}"),
+                    )
+                }
+            }
         }
 
         item {
@@ -199,6 +213,15 @@ fun TradeHistoryScreen(
                     subtitle = if (bundle.allTrades.isEmpty()) "Log your first XAUUSD backtest trade to populate your ledger."
                     else "Try adjusting your search or filter criteria.",
                     onAddTrade = onAddTrade,
+                )
+            }
+        } else if (bundle.filter.assetFilter == AssetType.BTC) {
+            item {
+                BtcTradeHistoryTable(
+                    trades = pageTrades,
+                    onOpenTrade = onOpenTradeDetails,
+                    onEditTrade = onEditTrade,
+                    onDeleteTrade = { tradePendingDelete = it },
                 )
             }
         } else {

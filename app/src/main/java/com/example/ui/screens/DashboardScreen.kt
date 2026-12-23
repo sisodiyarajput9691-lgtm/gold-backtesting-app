@@ -22,9 +22,11 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.ScreenShare
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -44,6 +46,7 @@ import com.example.analytics.AnalyticsEngine
 import com.example.analytics.HeatmapDimension
 import com.example.analytics.IstTimeEngine
 import com.example.analytics.TradingIntelligenceEngine
+import com.example.model.AssetType
 import com.example.model.DateRangeFilter
 import com.example.model.TradeDirection
 import com.example.ui.components.DemoModeBanner
@@ -69,6 +72,7 @@ fun DashboardScreen(
     onDateRangeChange: (DateRangeFilter, String, String) -> Unit,
     onStrategyChange: (String?) -> Unit,
     onDirectionChange: (TradeDirection?) -> Unit,
+    onAssetFilterChange: (AssetType) -> Unit = {},
     onResetFilters: () -> Unit,
     onToggleDemo: (Boolean) -> Unit,
 ) {
@@ -118,9 +122,25 @@ fun DashboardScreen(
 
         SectionHeader(
             title = "Quantum Command Center",
-            subtitle = "XAUUSD Institutional Intelligence · ${dash.denominatorLabel}",
+            subtitle = "${bundle.filter.assetFilter.label} · ${dash.denominatorLabel}",
             badge = "TITANIUM X",
         )
+
+        // Asset Isolation Selector (All Assets / Gold / BTC)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AssetType.entries.forEach { asset ->
+                FilterChip(
+                    selected = bundle.filter.assetFilter == asset,
+                    onClick = { onAssetFilterChange(asset) },
+                    label = { Text(asset.label, style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier.testTag("dashboard_asset_${asset.code.lowercase()}"),
+                )
+            }
+        }
 
         // Prominent Quick Action Bar: Scan Chart + Manual Trade
         TerminalCard(
@@ -140,7 +160,7 @@ fun DashboardScreen(
                         color = tradingColors.gold,
                     )
                     StatusPill(
-                        text = "IST · ROOM v4",
+                        text = "IST · ROOM v6",
                         color = tradingColors.holographicBlue,
                         containerColor = tradingColors.holographicBlue.copy(alpha = 0.14f),
                     )
@@ -175,6 +195,23 @@ fun DashboardScreen(
                         Spacer(Modifier.width(4.dp))
                         Text("Manual Entry")
                     }
+                }
+                OutlinedButton(
+                    onClick = { onNavigate(GoldEdgeDestination.AI_AUTO_BACKTEST) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("dashboard_auto_backtest_button"),
+                ) {
+                    Icon(Icons.Filled.ScreenShare, contentDescription = null, tint = tradingColors.holographicBlue, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (bundle.pendingReviews.isNotEmpty()) {
+                            "AI Auto Backtesting (${bundle.pendingReviews.size} Pending Review)"
+                        } else {
+                            "AI Auto Backtesting (Live Screen)"
+                        },
+                    )
                 }
             }
         }

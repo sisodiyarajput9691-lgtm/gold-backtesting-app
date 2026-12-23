@@ -5,11 +5,15 @@ import androidx.room.withTransaction
 import com.example.ai.CachedExtractionEntry
 import com.example.ai.ScreenshotExtractionCacheStore
 import com.example.analytics.PartialExitEngine
+import com.example.data.local.AutoBacktestRetryDao
+import com.example.data.local.AutoBacktestRetryEntity
 import com.example.data.local.CsvImportHistoryDao
 import com.example.data.local.CsvImportHistoryEntity
 import com.example.data.local.ExtractionRecordDao
 import com.example.data.local.ExtractionRecordEntity
 import com.example.data.local.GoldEdgeDatabase
+import com.example.data.local.PendingReviewTradeDao
+import com.example.data.local.PendingReviewTradeEntity
 import com.example.data.local.ScreenshotExtractionCacheDao
 import com.example.data.local.ScreenshotExtractionCacheEntity
 import com.example.data.local.StrategyDao
@@ -24,8 +28,10 @@ import com.example.data.local.TradeScreenshotDao
 import com.example.data.local.TradeScreenshotEntity
 import com.example.data.local.UserSettingsDao
 import com.example.data.local.UserSettingsEntity
+import com.example.model.AutoBacktestRetryEvent
 import com.example.model.CsvImportHistory
 import com.example.model.ExtractionRecord
+import com.example.model.PendingReviewTrade
 import com.example.model.Strategy
 import com.example.model.Trade
 import com.example.model.TradeExit
@@ -49,6 +55,8 @@ class GoldEdgeRepository(
     private val tradeNoteDao: TradeNoteDao? = null,
     private val screenshotExtractionCacheDao: ScreenshotExtractionCacheDao? = null,
     private val csvImportHistoryDao: CsvImportHistoryDao? = null,
+    private val pendingReviewTradeDao: PendingReviewTradeDao? = null,
+    private val autoBacktestRetryDao: AutoBacktestRetryDao? = null,
     private val database: GoldEdgeDatabase? = null,
 ) {
     constructor(database: GoldEdgeDatabase) : this(
@@ -61,6 +69,8 @@ class GoldEdgeRepository(
         tradeNoteDao = database.tradeNoteDao(),
         screenshotExtractionCacheDao = database.screenshotExtractionCacheDao(),
         csvImportHistoryDao = database.csvImportHistoryDao(),
+        pendingReviewTradeDao = database.pendingReviewTradeDao(),
+        autoBacktestRetryDao = database.autoBacktestRetryDao(),
         database = database,
     )
 
@@ -139,6 +149,101 @@ class GoldEdgeRepository(
     fun observeImportHistory(): Flow<List<CsvImportHistory>> =
         csvImportHistoryDao?.observeAllHistory()?.map { entities -> entities.map { it.toDomain() } }
             ?: flowOf(emptyList())
+
+    fun observePendingReviews(): Flow<List<PendingReviewTrade>> =
+        pendingReviewTradeDao?.observePendingReviews()?.map { entities -> entities.map { it.toDomain() } }
+            ?: flowOf(emptyList())
+
+    fun observeRetryQueue(): Flow<List<AutoBacktestRetryEvent>> =
+        autoBacktestRetryDao?.observeAll()?.map { entities -> entities.map { it.toDomain() } }
+            ?: flowOf(emptyList())
+
+    // --- Idempotent Auto Backtest & Pending Review Operations ---
+
+    suspend fun findTradeByFingerprint(fingerprint: String): Trade? {
+        if (fingerprint.isBlank()) return null
+        return tradeDao.findTradeByFingerprint(fingerprint)?.toDomain()
+    }
+
+    /**
+     * Atomically checks for an existing trade matching uniqueFingerprint before saving.
+     * Returns Result.success(savedId) if inserted, or Result.success(null) if skipped as duplicate.
+     */
+    suspend fun saveValidatedAutoTrade(trade: Trade): Result<String?> = runCatchingRoomSuspend {
+        runInTransactionIfAvailable {
+            val fp = trade.uniqueFingerprint.trim()
+            if (fp.isNotBlank() && tradeDao.findTradeByFingerprint(fp) != null) {
+                return@runInTransactionIfAvailable null
+            }
+            val now = System.currentTimeMillis()
+            val id = trade.id.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+            val normalized = normalizeTradeWithExits(trade.copy(id = id))
+            tradeDao.upsertTrade(
+                TradeEntity.fromDomain(
+                    trade = normalized,
+                    resolvedId = id,
+                    createdAt = normalized.createdAtMillis.takeIf { it > 0L } ?: now,
+                    updatedAt = now,
+                )
+            )
+            persistChildCollections(
+                tradeId = id,
+                exits = normalized.exits,
+                screenshots = normalized.screenshots,
+                extractionRecords = normalized.extractionRecords,
+                tradeNotes = normalized.tradeNoteItems,
+                now = now,
+            )
+            id
+        }
+    }
+
+    /**
+     * Saves a PendingReviewTrade while preventing duplicate pending entries with the same fingerprint.
+     */
+    suspend fun savePendingReview(item: PendingReviewTrade): Result<String?> = runCatchingRoomSuspend {
+        val dao = pendingReviewTradeDao ?: return@runCatchingRoomSuspend null
+        val fp = item.uniqueFingerprint.trim()
+        if (fp.isNotBlank()) {
+            if (tradeDao.findTradeByFingerprint(fp) != null) return@runCatchingRoomSuspend null
+            if (dao.findPendingByFingerprint(fp) != null) return@runCatchingRoomSuspend null
+        }
+        val now = System.currentTimeMillis()
+        val id = item.id.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+        dao.upsert(PendingReviewTradeEntity.fromDomain(item, id, now))
+        id
+    }
+
+    suspend fun markPendingReviewStatus(id: String, status: String): Result<Unit> = runCatchingRoomSuspend {
+        pendingReviewTradeDao?.updateStatus(id, status)
+    }
+
+    suspend fun deletePendingReview(id: String): Result<Unit> = runCatchingRoomSuspend {
+        pendingReviewTradeDao?.deleteById(id)
+    }
+
+    suspend fun enqueueRetryEvent(event: AutoBacktestRetryEvent): Result<String?> = runCatchingRoomSuspend {
+        val dao = autoBacktestRetryDao ?: return@runCatchingRoomSuspend null
+        if (event.frameSha256.isNotBlank() && dao.findBySha(event.frameSha256) != null) {
+            return@runCatchingRoomSuspend null
+        }
+        val now = System.currentTimeMillis()
+        val id = event.id.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+        dao.upsert(AutoBacktestRetryEntity.fromDomain(event, id, now))
+        id
+    }
+
+    suspend fun getRetryEvents(): List<AutoBacktestRetryEvent> =
+        autoBacktestRetryDao?.getAll()?.map { it.toDomain() }.orEmpty()
+
+    suspend fun updateRetryEvent(event: AutoBacktestRetryEvent): Result<Unit> = runCatchingRoomSuspend {
+        val now = System.currentTimeMillis()
+        autoBacktestRetryDao?.upsert(AutoBacktestRetryEntity.fromDomain(event, event.id, now))
+    }
+
+    suspend fun deleteRetryEvent(id: String): Result<Unit> = runCatchingRoomSuspend {
+        autoBacktestRetryDao?.deleteById(id)
+    }
 
     // --- Trades CRUD (with Partial Exits, Screenshots, Extraction Audit Records & Notes) ---
 

@@ -17,12 +17,14 @@ import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.ImportExport
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.ScreenShare
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.TrendingDown
@@ -64,6 +66,20 @@ fun MoreHubScreen(
     val tradingColors = LocalTradingColors.current
 
     val modules = listOf(
+        MoreModuleItem(
+            GoldEdgeDestination.AI_AUTO_BACKTEST,
+            "AI Auto Backtesting",
+            "Live screen monitoring via Gemini AI",
+            Icons.Filled.ScreenShare,
+            tradingColors.holographicBlue,
+        ),
+        MoreModuleItem(
+            GoldEdgeDestination.PENDING_REVIEW,
+            "Pending Review (${bundle.pendingReviews.size})",
+            "Verify uncertain or incomplete AI trades",
+            Icons.Filled.FactCheck,
+            tradingColors.breakeven,
+        ),
         MoreModuleItem(
             GoldEdgeDestination.SCREENSHOT_ANALYZER,
             "Gemini Vision Scanner",

@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,6 +43,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.analytics.AnalyticsEngine
 import com.example.analytics.IstTimeEngine
+import com.example.model.AssetType
 import com.example.model.Strategy
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
@@ -157,7 +159,17 @@ fun StrategyManagementScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(perf.strategyName, style = MaterialTheme.typography.titleLarge)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(perf.strategyName, style = MaterialTheme.typography.titleLarge)
+                                StatusPill(
+                                    text = perf.assetType,
+                                    color = if (perf.assetType == AssetType.BTC.code) tradingColors.holographicBlue else tradingColors.gold,
+                                    containerColor = if (perf.assetType == AssetType.BTC.code) tradingColors.holographicBlue.copy(alpha = 0.14f) else tradingColors.goldContainer,
+                                )
+                            }
                             if (perf.description.isNotBlank()) {
                                 Text(perf.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
@@ -389,27 +401,56 @@ private fun StrategyEditorDialog(
     var stratNotes by remember { mutableStateOf(initial?.notes ?: "") }
     var defRisk by remember { mutableStateOf((initial?.defaultRiskPercent ?: 1.0).toString()) }
     var defRR by remember { mutableStateOf((initial?.defaultPlannedRR ?: 2.0).toString()) }
+    var assetType by remember { mutableStateOf(initial?.assetTypeEnum() ?: AssetType.GOLD) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "Create Gold Strategy" else "Edit Strategy") },
+        title = { Text(if (initial == null) "Create Trading Strategy" else "Edit Strategy") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                Text("Linked Asset", style = MaterialTheme.typography.labelSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(AssetType.GOLD, AssetType.BTC).forEach { asset ->
+                        FilterChip(
+                            selected = assetType == asset,
+                            onClick = { assetType = asset },
+                            label = { Text(asset.label) },
+                        )
+                    }
+                }
                 if (initial == null) {
-                    OutlinedButton(
-                        onClick = {
-                            name = "Trader Casa"
-                            desc = "XAUUSD structured backtesting playbook with partial exits."
-                            rules = "1. Mark session liquidity\n2. Confirm structure shift\n3. Enter retracement with defined SL"
-                            exitRules = "Close 50% at 1:1R, trail remainder to 2R–3R or structural target."
-                            riskParams = "1.0% fixed risk per trade, max 2 trades/session."
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Quick Fill: Trader Casa Template")
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                assetType = AssetType.GOLD
+                                name = "Trader Casa"
+                                desc = "XAUUSD structured backtesting playbook with partial exits."
+                                rules = "1. Mark session liquidity\n2. Confirm structure shift\n3. Enter retracement with defined SL"
+                                exitRules = "Close 50% at 1:1R, trail remainder to 2R–3R or structural target."
+                                riskParams = "1.0% fixed risk per trade, max 2 trades/session."
+                                defRR = "2.0"
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Gold Template", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                assetType = AssetType.BTC
+                                name = "BTC 1:2 Strategy"
+                                desc = "Fixed 1:2 Risk-Reward BTC backtesting strategy."
+                                rules = "1. Confirm BTC structure\n2. Record Entry, Target & IST times"
+                                exitRules = "Fixed 1:2 target or Break Even / Stop."
+                                riskParams = "Fixed 1:2 strategy ratio."
+                                defRR = "2.0"
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("BTC 1:2 Template", maxLines = 1)
+                        }
                     }
                 }
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Strategy Name *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -453,6 +494,7 @@ private fun StrategyEditorDialog(
                                 notes = stratNotes.trim(),
                                 defaultRiskPercent = defRisk.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: 1.0,
                                 defaultPlannedRR = defRR.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: 2.0,
+                                assetType = assetType.code,
                             )
                         )
                     }

@@ -27,8 +27,10 @@ import com.example.data.GoldEdgeRepository
 import com.example.data.local.AppPreferences
 import com.example.data.local.GoldEdgePreferencesStore
 import com.example.data.local.ScreenshotStorageManager
+import com.example.model.AssetType
 import com.example.model.CsvImportHistory
 import com.example.model.DateRangeFilter
+import com.example.model.PendingReviewTrade
 import com.example.model.ScreenshotStage
 import com.example.model.SessionKey
 import com.example.model.Strategy
@@ -80,6 +82,8 @@ enum class GoldEdgeDestination(val label: String, val shortLabel: String) {
     DRAWDOWN_ANALYSIS("Drawdown Analysis", "Drawdown"),
     TRADING_CALENDAR("Trading Calendar", "Calendar"),
     EQUITY_CURVE("Equity & Drawdown", "Equity"),
+    AI_AUTO_BACKTEST("AI Auto Backtesting", "Auto AI"),
+    PENDING_REVIEW("Pending Review Queue", "Review Q"),
     STRATEGY_MANAGEMENT("Strategy Management", "Strategies"),
     IMPORT_EXPORT("Import / Export", "CSV / JSON"),
     SETTINGS("Settings", "Settings"),
@@ -113,6 +117,7 @@ data class GoldEdgeUiBundle(
     ),
     val strategyPerformances: List<AnalyticsEngine.StrategyPerformance> = emptyList(),
     val importHistory: List<CsvImportHistory> = emptyList(),
+    val pendingReviews: List<PendingReviewTrade> = emptyList(),
 )
 
 class GoldEdgeViewModel(
@@ -191,6 +196,10 @@ class GoldEdgeViewModel(
         .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    private val pendingReviewsStream: StateFlow<List<PendingReviewTrade>> = repository.observePendingReviews()
+        .catch { emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
     // Reactive local Room Database flows (no login or network required)
     private val tradesStream: StateFlow<UiState<List<Trade>>> = repository.observeTrades()
         .map<List<Trade>, UiState<List<Trade>>> { UiState.Success(it) }
@@ -233,12 +242,12 @@ class GoldEdgeViewModel(
         tradesStream,
         strategiesStream,
         settingsStream,
-        combine(appPrefsFlow, importHistoryStream) { p, h -> p to h },
+        combine(appPrefsFlow, importHistoryStream, pendingReviewsStream) { p, h, pr -> Triple(p, h, pr) },
         combine(_filter, _demoMode, _timeBucketOverride, _customIntervalOverride, _sortOption) { f, d, tbm, ci, sort ->
             FilterAndMode(f, d, tbm, ci, sort)
         },
-    ) { tradesState, strategiesState, settingsState, prefsAndHistory, fm ->
-        val (prefs, importHistory) = prefsAndHistory
+    ) { tradesState, strategiesState, settingsState, prefsHistoryPending, fm ->
+        val (prefs, importHistory, pendingReviews) = prefsHistoryPending
         val isLoading = !fm.demoMode && (tradesState is UiState.Loading || settingsState is UiState.Loading)
         val err = when {
             fm.demoMode -> null
@@ -263,7 +272,14 @@ class GoldEdgeViewModel(
             overrideBucketMode = fm.timeBucketOverride,
             overrideCustomIntervalMinutes = fm.customIntervalOverride,
         )
-        val stratPerfs = AnalyticsEngine.computeStrategyPerformances(activeStrategies, activeTrades, settings)
+        val assetScopedStrats = if (fm.filter.assetFilter == AssetType.ALL) activeStrategies
+        else activeStrategies.filter { it.assetTypeEnum() == fm.filter.assetFilter }
+        val stratPerfs = AnalyticsEngine.computeStrategyPerformances(
+            strategies = assetScopedStrats.ifEmpty { activeStrategies },
+            allTrades = if (fm.filter.assetFilter == AssetType.ALL) activeTrades
+            else activeTrades.filter { it.assetTypeEnum() == fm.filter.assetFilter },
+            settings = settings,
+        )
 
         GoldEdgeUiBundle(
             isLoading = isLoading,
@@ -281,6 +297,7 @@ class GoldEdgeViewModel(
             analytics = snapshot,
             strategyPerformances = stratPerfs,
             importHistory = if (fm.demoMode) emptyList() else importHistory,
+            pendingReviews = if (fm.demoMode) emptyList() else pendingReviews,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), GoldEdgeUiBundle())
 
@@ -324,6 +341,45 @@ class GoldEdgeViewModel(
 
     fun setSearchQuery(query: String) {
         _filter.value = _filter.value.copy(searchQuery = query)
+    }
+
+    fun setAssetFilter(asset: AssetType) {
+        _filter.value = _filter.value.copy(assetFilter = asset, strategyId = null, strategyName = null)
+    }
+
+    fun confirmPendingReview(
+        pending: PendingReviewTrade,
+        finalTrade: Trade,
+        onDone: () -> Unit = {},
+    ) {
+        if (_demoMode.value) {
+            showMessage("Disable Demo Mode before confirming reviewed trades.")
+            return
+        }
+        viewModelScope.launch {
+            _isSaving.value = true
+            val result = repository.saveValidatedAutoTrade(finalTrade)
+            if (result.isSuccess) {
+                repository.markPendingReviewStatus(pending.id, "SAVED")
+                val savedId = result.getOrNull()
+                if (savedId != null) {
+                    showMessage("Verified & saved ${finalTrade.instrument} ${finalTrade.direction} trade")
+                } else {
+                    showMessage("Duplicate trade skipped (already exists in journal)")
+                }
+                onDone()
+            } else {
+                showMessage("Failed to save reviewed trade: ${result.exceptionOrNull()?.localizedMessage ?: "Error"}")
+            }
+            _isSaving.value = false
+        }
+    }
+
+    fun rejectPendingReview(pending: PendingReviewTrade) {
+        viewModelScope.launch {
+            repository.markPendingReviewStatus(pending.id, "REJECTED")
+            showMessage("Rejected pending trade (${pending.instrument})")
+        }
     }
 
     fun setSortOption(option: TradeSortOption) {

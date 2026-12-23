@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.ScreenShare
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.TrendingDown
@@ -96,12 +97,14 @@ import com.example.data.local.ScreenshotStorageManager
 import com.example.ui.screens.AddTradeScreen
 import com.example.ui.screens.AiCoachScreen
 import com.example.ui.screens.AnalyticsScreen
+import com.example.ui.screens.AutoBacktestScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DayAnalysisScreen
 import com.example.ui.screens.DrawdownAnalysisScreen
 import com.example.ui.screens.EquityCurveScreen
 import com.example.ui.screens.ImportExportScreen
 import com.example.ui.screens.MoreHubScreen
+import com.example.ui.screens.PendingReviewScreen
 import com.example.ui.screens.PerformanceHeatmapScreen
 import com.example.ui.screens.ScreenshotAnalyzerScreen
 import com.example.ui.screens.ScreenshotReviewScreen
@@ -179,6 +182,9 @@ private fun GoldEdgeShell() {
             GoldEdgeDestination.SCREENSHOT_REVIEW -> {
                 currentDest = GoldEdgeDestination.SCREENSHOT_ANALYZER
             }
+            GoldEdgeDestination.PENDING_REVIEW -> {
+                currentDest = GoldEdgeDestination.AI_AUTO_BACKTEST
+            }
             GoldEdgeDestination.TRADE_DETAILS -> {
                 vm.selectTradeForDetails(null)
                 currentDest = GoldEdgeDestination.TRADE_HISTORY
@@ -220,6 +226,7 @@ private fun GoldEdgeShell() {
                         onDateRangeChange = vm::setDateRange,
                         onStrategyChange = vm::setStrategyFilter,
                         onDirectionChange = vm::setDirectionFilter,
+                        onAssetFilterChange = vm::setAssetFilter,
                         onResetFilters = vm::resetFilters,
                         onToggleDemo = vm::setDemoMode,
                     )
@@ -321,6 +328,7 @@ private fun GoldEdgeShell() {
                         onDateRangeChange = vm::setDateRange,
                         onStrategyChange = vm::setStrategyFilter,
                         onDirectionChange = vm::setDirectionFilter,
+                        onAssetFilterChange = vm::setAssetFilter,
                         onSessionChange = vm::setSessionFilter,
                         onStatusChange = vm::setStatusFilter,
                         onSortChange = vm::setSortOption,
@@ -451,6 +459,25 @@ private fun GoldEdgeShell() {
                         onSessionChange = vm::setSessionFilter,
                         onResetFilters = vm::resetFilters,
                         onAddTrade = { navigateTo(GoldEdgeDestination.ADD_TRADE) },
+                    )
+
+                    GoldEdgeDestination.AI_AUTO_BACKTEST -> AutoBacktestScreen(
+                        bundle = bundle,
+                        onOpenPendingReview = { navigateTo(GoldEdgeDestination.PENDING_REVIEW) },
+                        onOpenAppCheckSettings = {
+                            vm.refreshAppCheckDebugTokenSnapshot()
+                            navigateTo(GoldEdgeDestination.SETTINGS)
+                        },
+                        onShowMessage = vm::showMessage,
+                    )
+
+                    GoldEdgeDestination.PENDING_REVIEW -> PendingReviewScreen(
+                        pendingItems = bundle.pendingReviews,
+                        onConfirmAndSave = { pending, trade ->
+                            vm.confirmPendingReview(pending, trade)
+                        },
+                        onReject = vm::rejectPendingReview,
+                        onBack = { navigateTo(GoldEdgeDestination.AI_AUTO_BACKTEST) },
                     )
 
                     GoldEdgeDestination.STRATEGY_MANAGEMENT -> StrategyManagementScreen(
@@ -688,6 +715,8 @@ private fun NavigationSidebarContent(
         val groups = listOf(
             "COMMAND & INTELLIGENCE" to listOf(
                 GoldEdgeDestination.DASHBOARD,
+                GoldEdgeDestination.AI_AUTO_BACKTEST,
+                GoldEdgeDestination.PENDING_REVIEW,
                 GoldEdgeDestination.AI_COACH,
                 GoldEdgeDestination.PERFORMANCE_HEATMAP,
                 GoldEdgeDestination.SCREENSHOT_ANALYZER,
@@ -759,6 +788,8 @@ private fun destinationIcon(dest: GoldEdgeDestination): ImageVector = when (dest
     GoldEdgeDestination.DRAWDOWN_ANALYSIS -> Icons.Filled.TrendingDown
     GoldEdgeDestination.TRADING_CALENDAR -> Icons.Filled.CalendarMonth
     GoldEdgeDestination.EQUITY_CURVE -> Icons.Filled.ShowChart
+    GoldEdgeDestination.AI_AUTO_BACKTEST -> Icons.Filled.ScreenShare
+    GoldEdgeDestination.PENDING_REVIEW -> Icons.Filled.FactCheck
     GoldEdgeDestination.STRATEGY_MANAGEMENT -> Icons.Filled.Layers
     GoldEdgeDestination.IMPORT_EXPORT -> Icons.Filled.ImportExport
     GoldEdgeDestination.SETTINGS -> Icons.Filled.Settings

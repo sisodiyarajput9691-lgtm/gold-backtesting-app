@@ -48,6 +48,9 @@ class GoldEdgeRepositoryTest {
 
         override suspend fun getTradeById(id: String): TradeEntity? = store.value[id]
 
+        override suspend fun findTradeByFingerprint(fingerprint: String): TradeEntity? =
+            store.value.values.firstOrNull { it.uniqueFingerprint == fingerprint && fingerprint.isNotBlank() }
+
         override suspend fun upsertTrade(trade: TradeEntity) {
             store.value = store.value + (trade.id to trade)
         }

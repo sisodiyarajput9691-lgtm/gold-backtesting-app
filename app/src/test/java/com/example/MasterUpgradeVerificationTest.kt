@@ -921,6 +921,8 @@ class MasterUpgradeVerificationTest {
         private val store = MutableStateFlow<Map<String, TradeEntity>>(emptyMap())
         override fun observeAllTrades(): Flow<List<TradeEntity>> = store.map { it.values.sortedByDescending { t -> t.entryEpochMillis } }
         override suspend fun getTradeById(id: String): TradeEntity? = store.value[id]
+        override suspend fun findTradeByFingerprint(fingerprint: String): TradeEntity? =
+            store.value.values.firstOrNull { it.uniqueFingerprint == fingerprint && fingerprint.isNotBlank() }
         override suspend fun upsertTrade(trade: TradeEntity) { store.value = store.value + (trade.id to trade) }
         override suspend fun upsertTrades(trades: List<TradeEntity>) { store.value = store.value + trades.associateBy { it.id } }
         override suspend fun deleteTradeById(id: String) { store.value = store.value - id }
