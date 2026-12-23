@@ -13,6 +13,9 @@ import com.example.ai.AppCheckStatusHolder
 import com.example.ai.AppCheckTokenManager
 import com.example.ai.AppCheckVerificationResult
 import com.example.ai.AppCheckVerificationState
+import com.example.ai.FirebaseGeminiConnectionService
+import com.example.ai.GeminiConnectionProbe
+import com.example.ai.GeminiConnectionResult
 import com.example.ai.GeminiVisionScreenshotAnalyzer
 import com.example.ai.LocalAssistedScreenshotAnalyzer
 import com.example.ai.ScreenshotAnalysisResult
@@ -128,6 +131,7 @@ class GoldEdgeViewModel(
     private val manualFallbackAnalyzer: ScreenshotAnalyzerService = LocalAssistedScreenshotAnalyzer(),
     private val appCheckTokenManager: AppCheckTokenManager? = null,
     private val aiCoachService: AiStrategyCoachService = AiStrategyCoachService(),
+    private val geminiConnectionService: GeminiConnectionProbe = FirebaseGeminiConnectionService(),
 ) : ViewModel() {
 
     private val _filter = MutableStateFlow(AnalyticsEngine.FilterCriteria())
@@ -181,6 +185,16 @@ class GoldEdgeViewModel(
     private val _aiCoachError = MutableStateFlow<String?>(null)
     val aiCoachError: StateFlow<String?> = _aiCoachError.asStateFlow()
 
+    private val _isVerifyingGeminiConnection = MutableStateFlow(false)
+    val isVerifyingGeminiConnection: StateFlow<Boolean> = _isVerifyingGeminiConnection.asStateFlow()
+
+    private val _geminiConnectionBusyLabel = MutableStateFlow<String?>(null)
+    val geminiConnectionBusyLabel: StateFlow<String?> = _geminiConnectionBusyLabel.asStateFlow()
+
+    private val _localGeminiFallbackPrefs = MutableStateFlow<AppPreferences?>(null)
+    val geminiProjectId: String
+        get() = geminiConnectionService.activeProjectId
+
     private val _storageStats = MutableStateFlow(ScreenshotStorageManager.StorageStats())
     val storageStats: StateFlow<ScreenshotStorageManager.StorageStats> = _storageStats.asStateFlow()
 
@@ -188,9 +202,12 @@ class GoldEdgeViewModel(
     val csvImportState: StateFlow<CsvImportUiState> = _csvImportState.asStateFlow()
     private var csvParseJob: Job? = null
 
-    private val appPrefsFlow: StateFlow<AppPreferences> = (preferencesStore?.preferencesFlow ?: flowOf(AppPreferences()))
-        .catch { emit(AppPreferences()) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AppPreferences())
+    private val appPrefsFlow: StateFlow<AppPreferences> = combine(
+        (preferencesStore?.preferencesFlow ?: flowOf(AppPreferences())).catch { emit(AppPreferences()) },
+        _localGeminiFallbackPrefs,
+    ) { persisted, fallback ->
+        if (preferencesStore == null && fallback != null) fallback else persisted
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AppPreferences())
 
     private val importHistoryStream: StateFlow<List<CsvImportHistory>> = repository.observeImportHistory()
         .catch { emit(emptyList()) }
@@ -913,6 +930,100 @@ class GoldEdgeViewModel(
     fun updateReducedMotion(enabled: Boolean) {
         viewModelScope.launch {
             preferencesStore?.setReducedMotion(enabled)
+        }
+    }
+
+    // --- Live Gemini Connection (Firebase AI Logic) ---
+
+    fun connectGemini() = runGeminiConnectionVerification(
+        actionLabel = "Connecting to Gemini via Firebase AI Logic…",
+        forceAppCheckRefresh = false,
+        successToastPrefix = "Connected to Gemini",
+    )
+
+    fun testGeminiConnection() = runGeminiConnectionVerification(
+        actionLabel = "Sending live test prompt to Gemini…",
+        forceAppCheckRefresh = false,
+        successToastPrefix = "Gemini test passed",
+    )
+
+    fun reconnectGemini() = runGeminiConnectionVerification(
+        actionLabel = "Refreshing App Check & reconnecting to Gemini…",
+        forceAppCheckRefresh = true,
+        successToastPrefix = "Reconnected to Gemini",
+    )
+
+    fun disconnectGemini() {
+        viewModelScope.launch {
+            if (preferencesStore != null) {
+                preferencesStore.disconnectGemini()
+            } else {
+                _localGeminiFallbackPrefs.value = appPrefsFlow.value.copy(
+                    geminiConnectionEnabled = false,
+                    geminiConnected = false,
+                    geminiLastError = "",
+                    geminiLastReplyPreview = "",
+                )
+            }
+            showMessage("Gemini disconnected. Your local Room trades and analytics continue working offline.")
+        }
+    }
+
+    private fun runGeminiConnectionVerification(
+        actionLabel: String,
+        forceAppCheckRefresh: Boolean,
+        successToastPrefix: String,
+    ) {
+        if (_isVerifyingGeminiConnection.value) return
+        viewModelScope.launch {
+            _isVerifyingGeminiConnection.value = true
+            _geminiConnectionBusyLabel.value = actionLabel
+            try {
+                if (forceAppCheckRefresh && appCheckTokenManager != null) {
+                    appCheckTokenManager.verifyAndRefreshToken(forceRefresh = true)
+                }
+                when (val result = geminiConnectionService.verifyLiveConnection()) {
+                    is GeminiConnectionResult.Connected -> {
+                        if (preferencesStore != null) {
+                            preferencesStore.saveGeminiConnected(
+                                modelUsed = result.modelUsed,
+                                verifiedAtMs = result.verifiedAtMs,
+                                latencyMs = result.latencyMs,
+                                replyPreview = result.replyPreview,
+                            )
+                        } else {
+                            _localGeminiFallbackPrefs.value = appPrefsFlow.value.copy(
+                                geminiConnectionEnabled = true,
+                                geminiConnected = true,
+                                geminiLastModelUsed = result.modelUsed,
+                                geminiLastConnectedAtMs = result.verifiedAtMs,
+                                geminiLastLatencyMs = result.latencyMs,
+                                geminiLastReplyPreview = result.replyPreview,
+                                geminiLastError = "",
+                            )
+                        }
+                        showMessage("$successToastPrefix (${result.modelUsed} · ${result.latencyMs} ms)")
+                    }
+                    is GeminiConnectionResult.Failed -> {
+                        if (preferencesStore != null) {
+                            preferencesStore.saveGeminiConnectionError(
+                                errorMessage = result.message,
+                                modelAttempted = result.modelAttempted,
+                            )
+                        } else {
+                            _localGeminiFallbackPrefs.value = appPrefsFlow.value.copy(
+                                geminiConnected = false,
+                                geminiLastModelUsed = result.modelAttempted,
+                                geminiLastError = result.message,
+                            )
+                        }
+                        showMessage(result.message)
+                    }
+                }
+            } finally {
+                _isVerifyingGeminiConnection.value = false
+                _geminiConnectionBusyLabel.value = null
+            }
         }
     }
 

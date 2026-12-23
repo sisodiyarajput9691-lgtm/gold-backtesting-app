@@ -129,10 +129,10 @@ jobs:
         run: |
           if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
             chmod +x gradlew
-            ./gradlew --no-daemon :app:testDebugUnitTest --tests "com.example.AutoBacktestAndBtcTest" --tests "com.example.RiskRewardAndCsvImportTest" --tests "com.example.MasterUpgradeVerificationTest" --tests "com.example.QuantumTitaniumUpgradeTest" --tests "com.example.GoldEdgeAnalyticsTest" --tests "com.example.GoldEdgeRepositoryTest" --tests "com.example.PartialExitAndScreenshotTest"
+            ./gradlew --no-daemon :app:testDebugUnitTest --tests "com.example.AppUpdateSystemTest" --tests "com.example.AutoBacktestAndBtcTest" --tests "com.example.RiskRewardAndCsvImportTest" --tests "com.example.MasterUpgradeVerificationTest" --tests "com.example.QuantumTitaniumUpgradeTest" --tests "com.example.GoldEdgeAnalyticsTest" --tests "com.example.GoldEdgeRepositoryTest" --tests "com.example.PartialExitAndScreenshotTest"
           else
             echo "Gradle wrapper files omitted in repo; using provisioned Gradle 9.3.1"
-            gradle --no-daemon :app:testDebugUnitTest --tests "com.example.AutoBacktestAndBtcTest" --tests "com.example.RiskRewardAndCsvImportTest" --tests "com.example.MasterUpgradeVerificationTest" --tests "com.example.QuantumTitaniumUpgradeTest" --tests "com.example.GoldEdgeAnalyticsTest" --tests "com.example.GoldEdgeRepositoryTest" --tests "com.example.PartialExitAndScreenshotTest"
+            gradle --no-daemon :app:testDebugUnitTest --tests "com.example.AppUpdateSystemTest" --tests "com.example.AutoBacktestAndBtcTest" --tests "com.example.RiskRewardAndCsvImportTest" --tests "com.example.MasterUpgradeVerificationTest" --tests "com.example.QuantumTitaniumUpgradeTest" --tests "com.example.GoldEdgeAnalyticsTest" --tests "com.example.GoldEdgeRepositoryTest" --tests "com.example.PartialExitAndScreenshotTest"
           fi
 
       - name: Build Debug APK

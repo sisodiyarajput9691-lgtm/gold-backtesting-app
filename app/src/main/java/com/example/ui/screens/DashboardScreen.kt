@@ -49,6 +49,7 @@ import com.example.analytics.TradingIntelligenceEngine
 import com.example.model.AssetType
 import com.example.model.DateRangeFilter
 import com.example.model.TradeDirection
+import com.example.ui.components.DashboardUpdateBanner
 import com.example.ui.components.DemoModeBanner
 import com.example.ui.components.EmptyJournalState
 import com.example.ui.components.EquityCurveChart
@@ -60,6 +61,7 @@ import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
 import com.example.ui.theme.LocalTradingColors
 import com.example.ui.theme.MonoFontFamily
+import com.example.update.UpdateUiState
 import com.example.viewmodel.GoldEdgeDestination
 import com.example.viewmodel.GoldEdgeUiBundle
 import kotlin.math.abs
@@ -75,6 +77,9 @@ fun DashboardScreen(
     onAssetFilterChange: (AssetType) -> Unit = {},
     onResetFilters: () -> Unit,
     onToggleDemo: (Boolean) -> Unit,
+    updateState: UpdateUiState = UpdateUiState(),
+    onOpenUpdates: () -> Unit = {},
+    onDismissUpdateBanner: () -> Unit = {},
 ) {
     val tradingColors = LocalTradingColors.current
     val dash = bundle.analytics.dashboard
@@ -114,6 +119,14 @@ fun DashboardScreen(
     ) {
         if (bundle.demoModeActive) {
             DemoModeBanner(onExitDemo = { onToggleDemo(false) })
+        }
+
+        if (updateState.shouldShowDashboardBanner) {
+            DashboardUpdateBanner(
+                updateState = updateState,
+                onUpdateNow = onOpenUpdates,
+                onDismiss = onDismissUpdateBanner,
+            )
         }
 
         if (bundle.errorMessage != null) {

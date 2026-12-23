@@ -50,12 +50,15 @@ import com.example.model.BreakevenMode
 import com.example.model.TimeBucketMode
 import com.example.model.UserSettings
 import com.example.model.WinRateDenominatorMode
+import com.example.ui.components.AiIntegrationCard
+import com.example.ui.components.AppUpdatesCard
 import com.example.ui.components.DebugAppCheckDiagnosticCard
 import com.example.ui.components.IstTimePickerDialog
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TerminalCard
 import com.example.ui.theme.LocalTradingColors
+import com.example.update.UpdateUiState
 import com.example.viewmodel.GoldEdgeUiBundle
 
 @Composable
@@ -75,6 +78,22 @@ fun SettingsScreen(
     onVerifyAppCheck: () -> Unit,
     onVerifyAndRetryGemini: () -> Unit,
     onRefreshDebugTokenSnapshot: () -> Unit,
+    updateState: UpdateUiState = UpdateUiState(),
+    onCheckForUpdates: () -> Unit = {},
+    onRequestUpdateDownload: () -> Unit = {},
+    onConfirmUpdateDownload: () -> Unit = {},
+    onDismissUpdateDownloadConfirm: () -> Unit = {},
+    onCancelUpdateDownload: () -> Unit = {},
+    onRetryUpdateDownload: () -> Unit = {},
+    onInstallVerifiedUpdate: () -> Unit = {},
+    onOpenInstallPermission: () -> Unit = {},
+    firebaseProjectId: String = "Existing Firebase Project",
+    isVerifyingGeminiConnection: Boolean = false,
+    geminiConnectionBusyLabel: String? = null,
+    onConnectGemini: () -> Unit = {},
+    onTestGeminiConnection: () -> Unit = {},
+    onReconnectGemini: () -> Unit = {},
+    onDisconnectGemini: () -> Unit = {},
     onShowMessage: (String) -> Unit,
 ) {
     val tradingColors = LocalTradingColors.current
@@ -363,68 +382,20 @@ fun SettingsScreen(
             Text("Save Settings")
         }
 
-        // AI Screenshot Analyzer Configuration
-        TerminalCard(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = tradingColors.gold, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("AI Screenshot Analyzer", style = MaterialTheme.typography.titleMedium, color = tradingColors.gold)
-                }
-                StatusPill("GEMINI VISION", tradingColors.profit, tradingColors.profitContainer)
-            }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "Live Gemini Vision active via Firebase AI Logic (Primary: gemini-4-hydrogen · Failover: gemini-3.5-flash-lite). No API key embedded in APK; no Google Sign-In or Firestore required.",
-                style = MaterialTheme.typography.bodySmall,
-                color = tradingColors.profit,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "App Check: ${appCheckDiag.providerInstalled} · ${appCheckDiag.verificationState.badge}" +
-                    (appCheckDiag.lastError?.takeIf { appCheckDiag.verificationState == AppCheckVerificationState.FAILED }?.let { " · $it" } ?: ""),
-                style = MaterialTheme.typography.labelSmall,
-                color = when (appCheckDiag.verificationState) {
-                    AppCheckVerificationState.VERIFIED -> tradingColors.profit
-                    AppCheckVerificationState.FAILED -> tradingColors.loss
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
-            Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Strict No-Guessing Mode", style = MaterialTheme.typography.titleSmall)
-                    Text("Always mark unreadable fields as UNKNOWN instead of estimating", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Switch(
-                    checked = bundle.appPreferences.aiStrictNoGuessingMode,
-                    onCheckedChange = onToggleAiStrictMode,
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Automatic Duplicate Detection", style = MaterialTheme.typography.titleSmall)
-                    Text("Match SHA-256 screenshot hashes and entry fingerprints before saving", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Switch(
-                    checked = bundle.appPreferences.aiAutoDuplicateCheck,
-                    onCheckedChange = onToggleAiDuplicateCheck,
-                )
-            }
-        }
+        // AI Integration · Live Gemini Connection (Firebase AI Logic)
+        AiIntegrationCard(
+            appPreferences = bundle.appPreferences,
+            appCheckDiag = appCheckDiag,
+            firebaseProjectId = firebaseProjectId,
+            isVerifying = isVerifyingGeminiConnection,
+            verifyingLabel = geminiConnectionBusyLabel,
+            onConnectGemini = onConnectGemini,
+            onTestConnection = onTestGeminiConnection,
+            onReconnectGemini = onReconnectGemini,
+            onDisconnectGemini = onDisconnectGemini,
+            onToggleAiStrictMode = onToggleAiStrictMode,
+            onToggleAiDuplicateCheck = onToggleAiDuplicateCheck,
+        )
 
         // Screenshot Storage Management
         TerminalCard(modifier = Modifier.fillMaxWidth()) {
@@ -468,6 +439,20 @@ fun SettingsScreen(
                 Text("Clean Up Unreferenced Screenshot Files")
             }
         }
+
+        // In-App Auto Update System (GitHub Releases + SHA-256 + Signing Key Verification)
+        AppUpdatesCard(
+            updateState = updateState,
+            onCheckForUpdates = onCheckForUpdates,
+            onRequestDownload = onRequestUpdateDownload,
+            onConfirmDownload = onConfirmUpdateDownload,
+            onDismissDownloadConfirm = onDismissUpdateDownloadConfirm,
+            onCancelDownload = onCancelUpdateDownload,
+            onRetryDownload = onRetryUpdateDownload,
+            onInstallUpdate = onInstallVerifiedUpdate,
+            onOpenInstallPermission = onOpenInstallPermission,
+            onShowMessage = onShowMessage,
+        )
 
         // Application Information
         TerminalCard(modifier = Modifier.fillMaxWidth()) {

@@ -1,0 +1,283 @@
+name: Release Signed Gold Edge APK
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_notes:
+        description: "Release notes shown inside Settings → App Updates"
+        required: false
+        default: "Stability improvements, analytics refinements, and bug fixes."
+
+permissions:
+  contents: write
+
+jobs:
+  release-signed-apk:
+    name: Test, Sign, Verify & Publish GitHub Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Detect Gradle project root
+        id: locate
+        run: |
+          SETTINGS_FILE=$(find . -maxdepth 4 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) -not -path "*/.*" | head -n 1)
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "::error::Could not find settings.gradle.kts or settings.gradle."
+            exit 1
+          fi
+          GRADLE_ROOT=$(dirname "$SETTINGS_FILE")
+          echo "gradle_root=$GRADLE_ROOT" >> "$GITHUB_OUTPUT"
+
+      - name: Verify required release signing secrets exist
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          EXPECTED_RELEASE_CERT_SHA256: ${{ secrets.EXPECTED_RELEASE_CERT_SHA256 }}
+        run: |
+          MISSING=0
+          if [ -z "$RELEASE_KEYSTORE_BASE64" ]; then
+            echo "::error::Missing secret RELEASE_KEYSTORE_BASE64. Original upload keystore is required so users can update in-place without uninstalling."
+            MISSING=1
+          fi
+          if [ -z "$RELEASE_STORE_PASSWORD" ]; then
+            echo "::error::Missing secret RELEASE_STORE_PASSWORD."
+            MISSING=1
+          fi
+          if [ -z "$RELEASE_KEY_PASSWORD" ]; then
+            echo "::error::Missing secret RELEASE_KEY_PASSWORD."
+            MISSING=1
+          fi
+          if [ -z "$EXPECTED_RELEASE_CERT_SHA256" ]; then
+            echo "::error::Missing secret EXPECTED_RELEASE_CERT_SHA256 (SHA-256 fingerprint of your original release certificate)."
+            MISSING=1
+          fi
+          if [ "$MISSING" -ne 0 ]; then
+            echo "::error::Release blocked! Never generate a silent replacement key — add the original keystore secrets in GitHub Settings → Secrets and variables → Actions."
+            exit 1
+          fi
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: false
+          packages: ""
+
+      - name: Accept Android SDK licenses and install required packages
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDKMANAGER="$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name sdkmanager | head -n 1)"
+          set +e +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null
+          LICENSE_EXIT=${PIPESTATUS[1]}
+          set -e -o pipefail
+          if [ "$LICENSE_EXIT" -ne 0 ]; then
+            echo "::error::sdkmanager --licenses failed with exit code $LICENSE_EXIT"
+            exit "$LICENSE_EXIT"
+          fi
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
+            "platform-tools" \
+            "platforms;android-36.1" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" </dev/null
+
+      - name: Setup Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Configure Firebase google-services.json securely
+        working-directory: ${{ steps.locate.outputs.gradle_root }}
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > app/google-services.json
+          elif [ ! -f app/google-services.json ]; then
+            echo "::error::Missing app/google-services.json! Add GitHub Actions secret GOOGLE_SERVICES_JSON_BASE64."
+            exit 1
+          fi
+
+      - name: Run all pure-JVM unit tests
+        working-directory: ${{ steps.locate.outputs.gradle_root }}
+        run: |
+          TEST_ARGS="--tests com.example.AppUpdateSystemTest --tests com.example.AutoBacktestAndBtcTest --tests com.example.RiskRewardAndCsvImportTest --tests com.example.MasterUpgradeVerificationTest --tests com.example.QuantumTitaniumUpgradeTest --tests com.example.GoldEdgeAnalyticsTest --tests com.example.GoldEdgeRepositoryTest --tests com.example.PartialExitAndScreenshotTest"
+          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            chmod +x gradlew
+            ./gradlew --no-daemon :app:testDebugUnitTest $TEST_ARGS
+          else
+            gradle --no-daemon :app:testDebugUnitTest $TEST_ARGS
+          fi
+
+      - name: Decode and pre-verify original release keystore
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          EXPECTED_RELEASE_CERT_SHA256: ${{ secrets.EXPECTED_RELEASE_CERT_SHA256 }}
+        run: |
+          echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/my-upload-key.jks"
+          chmod 600 "$RUNNER_TEMP/my-upload-key.jks"
+          # Verify required alias "upload" (from app/build.gradle.kts) and expected SHA-256 before building
+          KEY_CERT=$(keytool -list -v \
+            -keystore "$RUNNER_TEMP/my-upload-key.jks" \
+            -storepass:env RELEASE_STORE_PASSWORD \
+            -alias upload | grep -m1 "SHA256:" | awk '{print $NF}' | tr '[:lower:]' '[:upper:]' | tr -d ': -')
+          EXPECTED_CERT=$(echo "$EXPECTED_RELEASE_CERT_SHA256" | tr '[:lower:]' '[:upper:]' | tr -d ': -')
+          if [ -z "$KEY_CERT" ]; then
+            echo "::error::Could not read alias 'upload' SHA-256 certificate from RELEASE_KEYSTORE_BASE64."
+            exit 1
+          fi
+          if [ "$KEY_CERT" != "$EXPECTED_CERT" ]; then
+            echo "::error::Keystore certificate mismatch! Expected $EXPECTED_CERT, keystore has $KEY_CERT. Stopping before build."
+            exit 1
+          fi
+          echo "Verified original release keystore alias 'upload' matches expected SHA-256 fingerprint."
+
+      - name: Build signed Release APK
+        working-directory: ${{ steps.locate.outputs.gradle_root }}
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            chmod +x gradlew
+            ./gradlew --no-daemon :app:assembleRelease
+          else
+            gradle --no-daemon :app:assembleRelease
+          fi
+
+      - name: Verify APK signature, package ID, versionCode, and generate update-metadata.json
+        id: verify
+        working-directory: ${{ steps.locate.outputs.gradle_root }}
+        env:
+          EXPECTED_RELEASE_CERT_SHA256: ${{ secrets.EXPECTED_RELEASE_CERT_SHA256 }}
+          RELEASE_NOTES_INPUT: ${{ inputs.release_notes }}
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER="$SDK_ROOT/build-tools/36.0.0/apksigner"
+          AAPT2="$SDK_ROOT/build-tools/36.0.0/aapt2"
+          RAW_APK="app/build/outputs/apk/release/app-release.apk"
+
+          if [ ! -f "$RAW_APK" ]; then
+            echo "::error::Expected signed release APK not found at $RAW_APK"
+            exit 1
+          fi
+
+          CERT_OUTPUT=$("$APKSIGNER" verify --print-certs "$RAW_APK")
+          echo "$CERT_OUTPUT"
+          # Support both build-tools 36 ("Signer #1 certificate SHA-256 digest:") and 37 ("V2 Signer: certificate SHA-256 digest:")
+          ACTUAL_CERT=$(echo "$CERT_OUTPUT" | grep -m1 "certificate SHA-256 digest:" | awk '{print $NF}' | tr '[:lower:]' '[:upper:]' | tr -d ': -')
+          EXPECTED_CERT=$(echo "$EXPECTED_RELEASE_CERT_SHA256" | tr '[:lower:]' '[:upper:]' | tr -d ': -')
+
+          if [ -z "$ACTUAL_CERT" ]; then
+            echo "::error::Could not extract signing certificate SHA-256 from release APK."
+            exit 1
+          fi
+          if [ "$ACTUAL_CERT" != "$EXPECTED_CERT" ]; then
+            echo "::error::Signing certificate mismatch! Expected $EXPECTED_CERT, got $ACTUAL_CERT. Publishing blocked to protect existing installs."
+            exit 1
+          fi
+
+          BADGING=$("$AAPT2" dump badging "$RAW_APK")
+          PKG_NAME=$(echo "$BADGING" | grep -m1 "^package:" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+          VERSION_CODE=$(echo "$BADGING" | grep -m1 "^package:" | sed -n "s/.* versionCode='\([^']*\)'.*/\1/p")
+          VERSION_NAME=$(echo "$BADGING" | grep -m1 "^package:" | sed -n "s/.* versionName='\([^']*\)'.*/\1/p")
+          MIN_SDK=$(echo "$BADGING" | grep -m1 "^minSdkVersion:" | sed -n "s/minSdkVersion:'\([^']*\)'.*/\1/p")
+          if [ -z "$MIN_SDK" ]; then
+            MIN_SDK=$(echo "$BADGING" | grep -m1 "^sdkVersion:" | sed -n "s/sdkVersion:'\([^']*\)'.*/\1/p")
+          fi
+
+          if [ "$PKG_NAME" != "com.aistudio.goldedge.vxkrmn" ]; then
+            echo "::error::Package name mismatch! Expected com.aistudio.goldedge.vxkrmn, got $PKG_NAME."
+            exit 1
+          fi
+          if [ -z "$VERSION_CODE" ] || [ -z "$VERSION_NAME" ]; then
+            echo "::error::Could not read versionCode/versionName from release APK."
+            exit 1
+          fi
+
+          APK_FILENAME="gold-edge-v${VERSION_NAME}-build${VERSION_CODE}.apk"
+          OUT_DIR="$RUNNER_TEMP/release_assets"
+          mkdir -p "$OUT_DIR"
+          cp "$RAW_APK" "$OUT_DIR/$APK_FILENAME"
+
+          APK_SHA256=$(sha256sum "$OUT_DIR/$APK_FILENAME" | awk '{print $1}' | tr '[:lower:]' '[:upper:]')
+          APK_SIZE=$(stat -c%s "$OUT_DIR/$APK_FILENAME")
+          TAG_NAME="v${VERSION_NAME}"
+          if [[ "$REF_NAME" == v* ]]; then
+            TAG_NAME="$REF_NAME"
+          fi
+          PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+          PKG_NAME="$PKG_NAME" \
+          VERSION_CODE="$VERSION_CODE" \
+          VERSION_NAME="$VERSION_NAME" \
+          TAG_NAME="$TAG_NAME" \
+          APK_FILENAME="$APK_FILENAME" \
+          APK_SIZE="$APK_SIZE" \
+          APK_SHA256="$APK_SHA256" \
+          MIN_SDK="${MIN_SDK:-24}" \
+          ACTUAL_CERT="$ACTUAL_CERT" \
+          PUBLISHED_AT="$PUBLISHED_AT" \
+          OUT_DIR="$OUT_DIR" \
+          python3 - <<'PY'
+          import json, os
+          tag = os.environ["TAG_NAME"]
+          vc = os.environ["VERSION_CODE"]
+          repo = os.environ["REPO"]
+          fname = os.environ["APK_FILENAME"]
+          meta = {
+              "packageName": os.environ["PKG_NAME"],
+              "versionCode": int(vc),
+              "versionName": os.environ["VERSION_NAME"],
+              "tagName": tag,
+              "releaseNotes": os.environ.get("RELEASE_NOTES_INPUT") or f"Stable release GOLD EDGE {tag} (build {vc}).",
+              "apkDownloadUrl": f"https://github.com/{repo}/releases/download/{tag}/{fname}",
+              "apkSizeBytes": int(os.environ["APK_SIZE"]),
+              "sha256": os.environ["APK_SHA256"],
+              "minSdk": int(os.environ["MIN_SDK"]),
+              "signingCertSha256": os.environ["ACTUAL_CERT"],
+              "prerelease": False,
+              "publishedAt": os.environ["PUBLISHED_AT"]
+          }
+          out_path = os.path.join(os.environ["OUT_DIR"], "update-metadata.json")
+          with open(out_path, "w", encoding="utf-8") as f:
+              json.dump(meta, f, indent=2)
+          print(json.dumps(meta, indent=2))
+          PY
+
+          echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
+          echo "apk_path=$OUT_DIR/$APK_FILENAME" >> "$GITHUB_OUTPUT"
+          echo "metadata_path=$OUT_DIR/update-metadata.json" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release with APK and update-metadata.json
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.verify.outputs.tag_name }}
+          name: GOLD EDGE ${{ steps.verify.outputs.tag_name }}
+          body: ${{ inputs.release_notes || 'Signed stable release with verified SHA-256 checksum and in-place upgrade metadata.' }}
+          draft: false
+          prerelease: false
+          files: |
+            ${{ steps.verify.outputs.apk_path }}
+            ${{ steps.verify.outputs.metadata_path }}
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/my-upload-key.jks"

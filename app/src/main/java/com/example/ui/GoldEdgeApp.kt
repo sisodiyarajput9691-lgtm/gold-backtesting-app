@@ -116,8 +116,14 @@ import com.example.ui.screens.TimeAnalysisScreen
 import com.example.ui.screens.TradeDetailsScreen
 import com.example.ui.screens.TradeHistoryScreen
 import com.example.ui.screens.TradingCalendarScreen
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.ui.theme.GoldEdgeTheme
 import com.example.ui.theme.LocalTradingColors
+import com.example.update.UpdateManager
 import com.example.viewmodel.GoldEdgeDestination
 import com.example.viewmodel.GoldEdgeViewModel
 import kotlinx.coroutines.launch
@@ -163,7 +169,28 @@ private fun GoldEdgeShell() {
     val aiCoachBriefing by vm.aiCoachBriefing.collectAsStateWithLifecycle()
     val isGeneratingBriefing by vm.isGeneratingCoachBriefing.collectAsStateWithLifecycle()
     val aiCoachError by vm.aiCoachError.collectAsStateWithLifecycle()
+    val isVerifyingGemini by vm.isVerifyingGeminiConnection.collectAsStateWithLifecycle()
+    val geminiBusyLabel by vm.geminiConnectionBusyLabel.collectAsStateWithLifecycle()
     val csvImportState by vm.csvImportState.collectAsStateWithLifecycle()
+
+    val appContext = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val updateManager = remember(appContext) { UpdateManager.getInstance(appContext) }
+    val updateState by updateManager.state.collectAsStateWithLifecycle()
+
+    LaunchedEffect(updateManager) {
+        updateManager.autoCheckOncePerSession()
+    }
+
+    DisposableEffect(lifecycleOwner, updateManager) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                updateManager.refreshInstallPermissionState()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var currentDest by remember { mutableStateOf(GoldEdgeDestination.DASHBOARD) }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -229,6 +256,9 @@ private fun GoldEdgeShell() {
                         onAssetFilterChange = vm::setAssetFilter,
                         onResetFilters = vm::resetFilters,
                         onToggleDemo = vm::setDemoMode,
+                        updateState = updateState,
+                        onOpenUpdates = { navigateTo(GoldEdgeDestination.SETTINGS) },
+                        onDismissUpdateBanner = updateManager::dismissDashboardBanner,
                     )
 
                     GoldEdgeDestination.SCREENSHOT_ANALYZER -> ScreenshotAnalyzerScreen(
@@ -522,6 +552,22 @@ private fun GoldEdgeShell() {
                             }
                         },
                         onRefreshDebugTokenSnapshot = vm::refreshAppCheckDebugTokenSnapshot,
+                        updateState = updateState,
+                        onCheckForUpdates = { updateManager.checkForUpdates(silent = false) },
+                        onRequestUpdateDownload = updateManager::requestDownloadConfirmation,
+                        onConfirmUpdateDownload = updateManager::confirmAndDownload,
+                        onDismissUpdateDownloadConfirm = updateManager::dismissDownloadConfirmation,
+                        onCancelUpdateDownload = updateManager::cancelDownload,
+                        onRetryUpdateDownload = updateManager::retryDownload,
+                        onInstallVerifiedUpdate = { updateManager.installVerifiedUpdate(appContext) },
+                        onOpenInstallPermission = { updateManager.openUnknownSourcesSettings(appContext) },
+                        firebaseProjectId = vm.geminiProjectId,
+                        isVerifyingGeminiConnection = isVerifyingGemini,
+                        geminiConnectionBusyLabel = geminiBusyLabel,
+                        onConnectGemini = vm::connectGemini,
+                        onTestGeminiConnection = vm::testGeminiConnection,
+                        onReconnectGemini = vm::reconnectGemini,
+                        onDisconnectGemini = vm::disconnectGemini,
                         onShowMessage = vm::showMessage,
                     )
                 }
